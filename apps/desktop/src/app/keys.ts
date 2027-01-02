@@ -21,7 +21,7 @@ export type Action =
   | "project-menu" | "project-folder" | "project-copy-path" | "project-color" | "project-changes" | "project-files"
   | "region-next" | "region-prev" | "session-next" | "session-prev" | "list-project" | "list-back" | "list-main" | "shortcuts"
   | "focus-mode" | "maximize" | "mission-control" | "skiff-agent" | "ledger" | "sidebar-view" | "images" | "images-gallery"
-  | "child-next" | "child-prev" | "usage";
+  | "child-next" | "child-prev" | "usage" | "send-task" | "new-session-in-project";
 
 export const isMac = navigator.userAgent.includes("Macintosh");
 
@@ -81,6 +81,9 @@ const DEFAULTS: Record<Action, string> = {
   "images-gallery": "",
   // Settings › Usage (#276). Ctrl+Shift+U is the input method's Unicode key on Linux, so Usage takes the period.
   usage: "ctrl+shift+.",
+  // Skiff (GPUI) has these dialogs. Classic keeps the keys so [keys] and F1 agree.
+  "send-task": "ctrl+shift+alt+d",
+  "new-session-in-project": "ctrl+shift+alt+t",
 };
 
 interface Combo { ctrl: boolean; shift: boolean; alt: boolean; key: string }
@@ -191,6 +194,7 @@ type KeySection = "file" | "edit" | "project" | "view" | "help";
 /** The shortcut sheet's sections for the actions. Grouped as the menu bar is. */
 export const DESCRIBE: [KeySection, Action][] = [
   ["file", "new-session"],
+  ["file", "new-session-in-project"],
   ["file", "new-worktree"],
   ["file", "add-project"],
   ["file", "images"],
@@ -202,6 +206,7 @@ export const DESCRIBE: [KeySection, Action][] = [
   ["edit", "find"],
   ["edit", "rename"],
   ["edit", "theme"],
+  ["edit", "send-task"],
   ["edit", "end-session"],
   ["project", "project-menu"],
   ["project", "project-folder"],

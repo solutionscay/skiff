@@ -123,6 +123,15 @@ pub(super) enum Cmd {
         /// Print the new session as JSON.
         #[arg(long)]
         json: bool,
+        /// With --type or --agent: the first message. Once the agent is
+        /// ready, it goes in as a ledger task of the new session, as
+        /// `ledger add --send --enter` sends it. `-` reads it from stdin.
+        /// Exits with `send`'s code.
+        #[arg(long, value_name = "TEXT", conflicts_with = "command")]
+        task: Option<String>,
+        /// With --task, from a shell outside Skiff: I am a person, not an agent.
+        #[arg(long, requires = "task")]
+        person: bool,
         /// Program and arguments, after `--`. Default: the login shell.
         #[arg(last = true, value_name = "CMD")]
         command: Vec<String>,

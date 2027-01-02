@@ -486,6 +486,20 @@ pub async fn skipper_project(c: &HostConnection, project: &str) -> Result<Invent
     }
 }
 
+/// Sends a task as the person (`task_send@1`). A held session is `conflict`.
+pub async fn task_send(c: &HostConnection, to: skiff_host_api::TaskTo, task: String, replace: bool) -> Result<(), Error> {
+    c.request(Request::TaskSend { to, task, replace }).await.map(|_| ())
+}
+
+/// Starts a session of a task type in a worktree on the Host, with `task` as
+/// its first message (`task_send@1`). Answers its session.
+pub async fn task_start(c: &HostConnection, worktree: String, task_type: String, task: Option<String>) -> Result<InventorySession, Error> {
+    match c.request(Request::TaskStart { worktree, task_type, task }).await? {
+        Response::Session { session } => Ok(*session),
+        _ => unreachable!("checked by Request::accepts"),
+    }
+}
+
 /// Finds or starts the Host's fleet Skipper of `fleet`, taking the fleet's
 /// project Skippers over. Answers its session.
 pub async fn skipper_fleet(c: &HostConnection, fleet: &str) -> Result<InventorySession, Error> {

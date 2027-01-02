@@ -435,6 +435,7 @@ impl Workspace {
             && self.avatar.is_none()
             && self.opacity.is_none()
             && self.editing.is_none()
+            && self.task_dialog.is_none()
             && self.renaming.is_none()
             && self.info.is_none()
             && self.palette.is_none()

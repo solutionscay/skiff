@@ -46,6 +46,8 @@ pub(crate) struct OptionRow {
     /// Changed files in words and the added and removed lines: at the
     /// right, in the green and red of the Changes head.
     pub count: Option<(String, u32, u32)>,
+    /// A state word at the right, in its color.
+    pub state: Option<(String, u32)>,
 }
 
 /// What leads a picker's row.
@@ -169,7 +171,7 @@ pub(super) fn filters(field: &str) -> bool {
 
 /// The search fields of the project and task type pickers.
 fn picks(field: &str) -> bool {
-    field == K_PROJECT_PICK || field == K_TYPE_PICK
+    field == K_PROJECT_PICK || field == K_TYPE_PICK || crate::task_dialog::picks(field)
 }
 
 impl Workspace {
@@ -178,7 +180,7 @@ impl Workspace {
             && (self.choice_trigger_contains(field, at)
                 || field == K_SKIPPER && self.schedule_skipper_contains(at)
                 || field == K_WORKTREE && self.worktree_picker_contains(at)
-                || picks(field) && self.schedule_pick_contains(field, at)
+                || picks(field) && !crate::task_dialog::picks(field) && self.schedule_pick_contains(field, at)
                 || self
                     .inputs
                     .get(field)
@@ -193,6 +195,8 @@ impl Workspace {
             self.schedule_skipper_options()
         } else if field == K_WORKTREE {
             self.worktree_options()
+        } else if crate::task_dialog::picks(field) {
+            self.task_pick_options(field)
         } else if picks(field) {
             self.schedule_pick_options(field)
         } else if let Some(rows) = self.command_options(field) {
@@ -221,7 +225,11 @@ impl Workspace {
             if self.input_focused(field) {
                 self.input_focus = None;
             }
-            self.schedule_pick_closed(field);
+            if crate::task_dialog::picks(field) {
+                self.task_pick_closed(field);
+            } else {
+                self.schedule_pick_closed(field);
+            }
         } else if field == K_SKIPPER
             && let Some(name) = self.schedule_skipper_value()
         {
@@ -285,6 +293,12 @@ impl Workspace {
             return;
         };
         let value = c.rows[i].value.clone();
+        if crate::task_dialog::picks(field) {
+            self.close_choices(field);
+            self.task_pick(field, &value);
+            cx.notify();
+            return;
+        }
         if picks(field) {
             self.close_choices(field);
             self.schedule_pick(field, &value, cx);
@@ -687,6 +701,13 @@ impl Workspace {
                             .text_color(rgb(t.text_3))
                             .child(r.hint.clone()),
                     )
+                    .children(r.state.as_ref().map(|(word, ink)| {
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(rgb(*ink))
+                            .child(word.clone())
+                    }))
                     .children(r.count.as_ref().map(|(files, add, del)| {
                         div()
                             .flex_none()
@@ -861,7 +882,18 @@ impl Workspace {
                             search,
                             cx,
                         )
-                        .flex_1(),
+                        .flex_1()
+                        // In a dialog the Kit input's Enter and Escape stop at the
+                        // field: the dialog's picker keys take them, as in a Settings row.
+                        .when(crate::task_dialog::picks(field), |d| {
+                            d.capture_action(cx.listener(|this, a: &Enter, window, cx| {
+                                let m = gpui::Modifiers { control: a.secondary && !cfg!(target_os = "macos"), platform: a.secondary && cfg!(target_os = "macos"), ..Default::default() };
+                                this.input_own_key_with("enter", m, window, cx);
+                            }))
+                            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                                this.input_own_key_with("escape", gpui::Modifiers::default(), window, cx);
+                            }))
+                        }),
                     );
                 popup.content(
                     div()

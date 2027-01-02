@@ -40,6 +40,7 @@ mod settings;
 mod side;
 mod slider;
 mod store;
+mod task_dialog;
 mod terminal;
 mod theme;
 mod theme_cards;
@@ -602,7 +603,10 @@ impl Workspace {
                     self.changes_reload();
                 }
             }
-            None => self.screens.push(Screen::new(info)),
+            None => {
+                self.screens.push(Screen::new(info));
+                self.task_show_new();
+            }
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.watch_moved(&id);

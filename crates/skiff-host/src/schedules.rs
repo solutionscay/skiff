@@ -93,7 +93,7 @@ pub(super) fn cron_preview(cron: &str) -> HostCronPreview {
 }
 
 /// The `skiff` CLI beside this service, else the one on PATH.
-fn cli() -> PathBuf {
+pub(super) fn cli() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("skiff")))

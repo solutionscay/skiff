@@ -237,7 +237,49 @@ pub fn numbered<'a>(name: &str, used: impl IntoIterator<Item = &'a str>) -> Stri
 
 /// Starts a session. With `group`, the group is found first, so a typo
 /// starts nothing.
-pub async fn new(c: &Client, mut o: New, group: Option<&str>, split: Option<Side>, json: bool) -> Result<()> {
+pub async fn new(c: &Client, o: New, group: Option<&str>, split: Option<Side>, json: bool) -> Result<()> {
+    create(c, o, &Place { group, split, json }).await.map(|_| ())
+}
+
+/// Where `new` puts the session, and how it prints it.
+pub struct Place<'a> {
+    pub group: Option<&'a str>,
+    pub split: Option<Side>,
+    pub json: bool,
+}
+
+/// `new --task`: the session starts, and once its agent is ready, the task
+/// goes in as a ledger task, as `ledger add --send --enter` does. The exit
+/// code is `send`'s.
+pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Place<'_>, task: String, person: bool) -> Result<i32> {
+    if o.agent.is_none() && o.task_type.is_none() {
+        anyhow::bail!("--task needs --type or --agent. Nothing started");
+    }
+    let task_type = o.task_type.clone();
+    let info = create(c, o, &at).await?;
+    crate::skipper::ready(c, &info.id).await?;
+    let add = crate::args::LedgerCmd::Add {
+        pane: Some(info.id),
+        task,
+        title: None,
+        plan: false,
+        parent: None,
+        project: None,
+        state: None,
+        result: None,
+        reference: None,
+        task_type,
+        expect: None,
+        send: true,
+        enter: true,
+        shell: false,
+        replace: false,
+    };
+    crate::ledger::run(socket, add, person).await
+}
+
+async fn create(c: &Client, mut o: New, at: &Place<'_>) -> Result<skiff_core::session::SessionInfo> {
+    let (group, split, json) = (at.group, at.split, at.json);
     let target = match group {
         Some(arg) => {
             let all = c.list_groups().await?;
@@ -261,10 +303,11 @@ pub async fn new(c: &Client, mut o: New, group: Option<&str>, split: Option<Side
         }
     }
     if json {
-        return print::json(&info);
+        print::json(&info)?;
+    } else {
+        println!("{}", info.id);
     }
-    println!("{}", info.id);
-    Ok(())
+    Ok(info)
 }
 
 /// Where the app starts a session in `g`: the group's folder, else the

@@ -184,6 +184,14 @@ impl Workspace {
             ),
             cmd(
                 "File",
+                "cmd.newSessionInProject",
+                "New session in project…",
+                Some("new-session-in-project"),
+                Act::Key("new-session-in-project"),
+                self.projects.iter().any(|p| !p.closed && !p.worktrees.is_empty()),
+            ),
+            cmd(
+                "File",
                 "cmd.newWorktree",
                 "New worktree…",
                 Some("n"),
@@ -337,6 +345,14 @@ impl Workspace {
                 Some("theme"),
                 Act::SessionTheme(self.key_session().unwrap_or_default()),
                 s.is_some(),
+            ),
+            cmd(
+                "Edit",
+                "cmd.sendTask",
+                "Send task…",
+                Some("send-task"),
+                Act::Key("send-task"),
+                !self.hosts.down,
             ),
             cmd(
                 "Edit",

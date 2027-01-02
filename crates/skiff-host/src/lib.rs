@@ -19,6 +19,7 @@ mod images;
 mod ledger;
 mod schedules;
 mod session_log;
+mod tasks;
 pub mod skipper;
 mod transport;
 mod usage;
@@ -74,6 +75,7 @@ pub fn capabilities() -> Vec<Capability> {
         Capability::image_cache_ranges(),
         Capability::disk_use(),
         Capability::skipper_cleanup(),
+        Capability::task_send(),
     ]
 }
 
@@ -185,6 +187,9 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
             | Request::AgentEdit { .. }
     ) {
         return skipper::answer(request).await;
+    }
+    if matches!(request, Request::TaskSend { .. } | Request::TaskStart { .. }) {
+        return tasks::answer(request).await;
     }
     let host_id = hello.host.host_id.clone();
     if let Request::SessionLog { from, to, min_ms, tasks } = request {

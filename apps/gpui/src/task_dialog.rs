@@ -1,0 +1,818 @@
+//! Send task… and New session in project…: two dialogs of the prompt's Kit
+//! shell. Each value comes from a picker: To, Project and Task type are Kit
+//! Combobox pickers (`pick_box`), Worktree a Kit Select, the task a Kit
+//! Textarea. The sends go through the `skiff` CLI, on this computer or on
+//! the Host (`task_send@1`), as `skiff_client::send` says.
+use std::path::PathBuf;
+
+use gpui::{
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, px, rgb,
+};
+use skiff_client::{
+    host::data,
+    send::{self, Refusal, To},
+};
+use skiff_core::session::{Role, SessionState};
+use skiff_host_api::{Capability, Error, TaskTo};
+
+use crate::{
+    Workspace, i18n,
+    i18n::tr,
+    inputs::{Look, OptionRow, Pick, RowMark},
+    prompt::stop,
+    worktrees,
+};
+
+/// The search fields of the pickers, and the task field.
+pub const K_TO: &str = "task.to";
+pub const K_PROJECT: &str = "task.project";
+pub const K_TYPE: &str = "task.type";
+pub const K_TEXT: &str = "task.text";
+/// The Worktree Select's key, as `settings_pick` gets it.
+const K_WORKTREE: &str = "task.worktree";
+/// The triggers of the pickers: stops of the dialog.
+const TO_STOP: &str = "task.to.stop";
+const PROJECT_STOP: &str = "task.project.stop";
+const TYPE_STOP: &str = "task.type.stop";
+/// The foot's second button: Replace its task.
+const REPLACE: &str = "dialog.replace";
+
+/// The picker fields of the two dialogs.
+pub fn picks(field: &str) -> bool {
+    matches!(field, K_TO | K_PROJECT | K_TYPE)
+}
+
+/// The dialog's own fields.
+pub fn owns(field: &str) -> bool {
+    field.starts_with("task.")
+}
+
+/// Where a task goes.
+#[derive(Clone, PartialEq)]
+pub enum Target {
+    /// A session, by id. Admiral is one too.
+    Session(String),
+    /// A project or fleet Skipper, by owner key: a project, or `fleet:NAME`.
+    Skipper(String),
+}
+
+impl Target {
+    fn value(&self) -> String {
+        match self {
+            Target::Session(id) => format!("s:{id}"),
+            Target::Skipper(key) => format!("k:{key}"),
+        }
+    }
+
+    fn of(value: &str) -> Option<Self> {
+        let (kind, rest) = value.split_once(':')?;
+        match kind {
+            "s" => Some(Target::Session(rest.to_owned())),
+            "k" => Some(Target::Skipper(rest.to_owned())),
+            _ => None,
+        }
+    }
+}
+
+pub enum Mode {
+    Send { to: Option<Target> },
+    New { project: String, worktree: PathBuf, kind: String },
+}
+
+pub struct Dialog {
+    pub mode: Mode,
+    error: Option<String>,
+    /// The last send found the session holding a task: Replace shows.
+    held: bool,
+    busy: bool,
+    /// A picker's list closed: its trigger takes the keys back.
+    pub refocus: Option<&'static str>,
+}
+
+/// What a send or a start gives back.
+enum Done {
+    Sent,
+    Started(String),
+}
+
+/// The typed Host error as the person reads it.
+fn host_words(e: Error) -> Refusal {
+    match e {
+        Error::Conflict { message } => Refusal::Held(message),
+        Error::Invalid { message }
+        | Error::OperationFailed { message }
+        | Error::NotFound { message }
+        | Error::Permission { message } => Refusal::Refused(message),
+        other => Refusal::Refused(other.to_string()),
+    }
+}
+
+/// The `skiff` CLI beside this app.
+fn cli() -> Result<PathBuf, Refusal> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("skiff")))
+        .filter(|p| p.is_file())
+        .ok_or_else(|| Refusal::Refused(tr("gpui.cliMissing").to_owned()))
+}
+
+impl Workspace {
+    // ---- Open ----
+
+    /// Send task…: To starts on the highlighted session, else the focused
+    /// pane's, else the highlighted Skipper. On a project or worktree row
+    /// it is empty.
+    pub fn open_send_task(&mut self, cx: &mut Context<Self>) {
+        if self.hosts.down {
+            return;
+        }
+        let row = self.current.clone().unwrap_or_default();
+        let to = if let Some(id) = row.strip_prefix("session:") {
+            self.send_target_of(id)
+        } else if row.starts_with("project:") || self.projects.iter().any(|p| worktrees(p).iter().any(|w| w.path.as_os_str() == row.as_str())) {
+            None
+        } else {
+            self.active.clone().and_then(|id| self.send_target_of(&id))
+        };
+        self.open_task_dialog(Mode::Send { to }, cx);
+    }
+
+    /// New session in project…: Project and Worktree start on the
+    /// highlighted row, Task type on the last one used.
+    pub fn open_new_in_project(&mut self, cx: &mut Context<Self>) {
+        if self.hosts.down {
+            return;
+        }
+        let (worktree, project) = match self.target_worktree() {
+            Some((cwd, _, Some(p))) => (cwd, p),
+            _ => {
+                let Some(p) = self.projects.iter().find(|p| !p.closed && !p.worktrees.is_empty()) else {
+                    return;
+                };
+                (p.worktrees[0].path.clone(), p.name.clone())
+            }
+        };
+        let kind = crate::store::get("task_dialog_type").unwrap_or_default();
+        self.open_task_dialog(Mode::New { project, worktree, kind }, cx);
+    }
+
+    fn open_task_dialog(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.ctx = None;
+        self.inputs_clear("task.");
+        for key in [K_TO, K_PROJECT, K_TYPE] {
+            self.input_set(key, "", false);
+        }
+        self.input_set(K_TEXT, "", true);
+        self.task_dialog = Some(Dialog { mode, error: None, held: false, busy: false, refocus: None });
+        // The task types come with the schedules' read.
+        self.load_schedules(cx);
+        self.task_check();
+        self.input_focus = Some(K_TEXT.to_owned());
+        if matches!(&self.task_dialog, Some(Dialog { mode: Mode::Send { to: None }, .. })) {
+            self.input_focus = None;
+            if let Some(d) = &mut self.task_dialog {
+                d.refocus = Some(TO_STOP);
+            }
+        }
+    }
+
+    pub fn close_task_dialog(&mut self) {
+        if self.task_dialog.as_ref().is_some_and(|d| d.busy) {
+            return;
+        }
+        self.task_dialog = None;
+        self.inputs_clear("task.");
+    }
+
+    /// A session as a send target: a Skipper's session is its Skipper.
+    fn send_target_of(&self, id: &str) -> Option<Target> {
+        let s = &self.screens[self.screens.iter().position(|s| s.info.id == id)?].info;
+        if s.state == SessionState::Done || s.peek {
+            return None;
+        }
+        if s.coordinator {
+            return Some(Target::Session(s.id.clone()));
+        }
+        if let Some(scope) = Self::skipper_scope(s) {
+            return Some(Target::Skipper(scope.to_owned()));
+        }
+        (s.role == Role::Agent).then(|| Target::Session(s.id.clone()))
+    }
+
+    // ---- Rules ----
+
+    /// Remote Hosts send through `task_send@1`. `None`: it can send.
+    fn task_host_fault(&self) -> Option<String> {
+        if !self.remote() {
+            return None;
+        }
+        let ok = self
+            .ledger_connection()
+            .is_some_and(|c| c.hello().require(&Capability::task_send()).is_ok());
+        (!ok).then(|| tr("gpui.taskHostCannot").to_owned())
+    }
+
+    /// The error line the target gives before a send, and whether Replace
+    /// can fix it: a session that holds a task of the person's, or one that
+    /// works or waits. A Skipper never blocks: a busy one keeps the
+    /// hand-off pending.
+    fn task_check(&mut self) {
+        let Some(Dialog { mode: Mode::Send { to: Some(Target::Session(id)) }, .. }) = &self.task_dialog else {
+            if let Some(d) = &mut self.task_dialog {
+                d.error = None;
+                d.held = false;
+            }
+            return;
+        };
+        let id = id.clone();
+        let (error, held) = self.session_fault(&id);
+        if let Some(d) = &mut self.task_dialog {
+            d.error = error;
+            d.held = held;
+        }
+    }
+
+    fn session_fault(&self, id: &str) -> (Option<String>, bool) {
+        let Some(s) = self.screens.iter().map(|s| &s.info).find(|s| s.id == id) else {
+            return (Some(tr("gpui.taskSessionGone").to_owned()), false);
+        };
+        let name = self.card_name(s);
+        if let Some(r) = send::held(self.ledger.rows(), id).first() {
+            let title = r.title.clone().unwrap_or_else(|| r.task.lines().next().unwrap_or_default().to_owned());
+            let line = i18n::fill(tr("gpui.taskHeld"), &[("name", &name), ("title", &title)]);
+            return (Some(line), true);
+        }
+        match s.state {
+            SessionState::Working => (Some(i18n::arg("gpui.taskWorking", "name", &name)), false),
+            SessionState::Waiting => (Some(i18n::arg("gpui.taskWaiting", "name", &name)), false),
+            _ => (None, false),
+        }
+    }
+
+    /// The main button is off: a value is missing, or the target refuses.
+    pub(crate) fn task_unavailable(&self) -> bool {
+        let Some(d) = &self.task_dialog else { return false };
+        if d.busy || self.task_host_fault().is_some() {
+            return true;
+        }
+        match &d.mode {
+            Mode::Send { to } => to.is_none() || d.error.is_some() || self.input_text(K_TEXT).trim().is_empty(),
+            Mode::New { project, kind, .. } => project.is_empty() || kind.is_empty() || !self.task_type_ok(kind),
+        }
+    }
+
+    fn task_type_ok(&self, kind: &str) -> bool {
+        self.ledger.editor.task_types().iter().flatten().any(|x| x.name == kind && x.error.is_none())
+    }
+
+    // ---- Pickers ----
+
+    /// The rows of a picker of the dialog.
+    pub(crate) fn task_pick_options(&self, field: &str) -> Vec<OptionRow> {
+        let Some(d) = &self.task_dialog else { return Vec::new() };
+        match (&d.mode, field) {
+            (Mode::Send { to }, K_TO) => self.task_targets(to.as_ref()),
+            (Mode::New { kind, .. }, K_TYPE) => self
+                .ledger
+                .editor
+                .task_types()
+                .iter()
+                .flatten()
+                .filter(|x| x.error.is_none())
+                .map(|x| OptionRow {
+                    label: x.name.clone(),
+                    value: x.name.clone(),
+                    hint: match &x.model {
+                        Some(m) => format!("{} · {m}", x.agent),
+                        None => x.agent.clone(),
+                    },
+                    selected: x.name == *kind,
+                    mark: Some(RowMark::Agent { agent: x.agent.clone(), command: x.command.clone() }),
+                    ..Default::default()
+                })
+                .collect(),
+            (Mode::New { project, .. }, K_PROJECT) => {
+                let remote = self.remote();
+                let mut rows: Vec<OptionRow> = Vec::new();
+                let open = self.projects.iter().filter(|p| !p.closed && !p.worktrees.is_empty());
+                let (current, rest): (Vec<_>, Vec<_>) = open.partition(|p| p.name == *project);
+                for (group, list) in [(tr("gpui.current"), current), (tr("schedules.group.projects"), rest)] {
+                    rows.extend(list.into_iter().map(|p| OptionRow {
+                        label: p.name.clone(),
+                        value: p.name.clone(),
+                        hint: if remote { p.path.display().to_string() } else { crate::view::short_path(&p.path) },
+                        selected: p.name == *project,
+                        group: group.to_owned(),
+                        mark: Some(RowMark::Project(p.name.clone())),
+                        ..Default::default()
+                    }));
+                }
+                rows
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Sessions, then Skippers. The current row's session comes first.
+    fn task_targets(&self, to: Option<&Target>) -> Vec<OptionRow> {
+        let t = self.tokens;
+        let word = |s: &skiff_core::session::SessionInfo| -> (String, u32) {
+            match s.state {
+                SessionState::Working => (tr("skippers.wordWorking").to_owned(), t.working),
+                SessionState::Waiting => (tr("skippers.wordNeeds").to_owned(), t.waiting_text),
+                _ => (tr("skippers.wordIdle").to_owned(), t.text_3),
+            }
+        };
+        let mut sessions: Vec<&skiff_core::session::SessionInfo> = self
+            .screens
+            .iter()
+            .map(|s| &s.info)
+            .filter(|s| {
+                s.role == Role::Agent
+                    && !s.peek
+                    && !s.coordinator
+                    && s.skipper.is_none()
+                    && s.state != SessionState::Done
+            })
+            .collect();
+        let first = to.and_then(|t| match t {
+            Target::Session(id) => Some(id.as_str()),
+            Target::Skipper(_) => None,
+        });
+        sessions.sort_by_key(|s| Some(s.id.as_str()) != first);
+        let mut rows: Vec<OptionRow> = sessions
+            .into_iter()
+            .map(|s| {
+                let place = self.session_place(s).map(|pl| {
+                    let p = &self.projects[pl.project];
+                    let w = worktrees(p)[pl.worktree];
+                    (p.name.clone(), w.branch.clone().unwrap_or_else(|| crate::base_name(&w.path)))
+                });
+                let target = Target::Session(s.id.clone());
+                OptionRow {
+                    label: self.card_name(s),
+                    value: target.value(),
+                    hint: place.as_ref().map(|(p, w)| format!("{p} · {w}")).unwrap_or_default(),
+                    selected: to == Some(&target),
+                    group: tr("gpui.taskSessions").to_owned(),
+                    mark: place.map(|(p, _)| RowMark::Project(p)),
+                    state: Some(word(s)),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        // Admiral, when it runs, then each project and fleet Skipper.
+        if let Some(a) = self.screens.iter().map(|s| &s.info).find(|s| s.coordinator && s.state != SessionState::Done) {
+            let target = Target::Session(a.id.clone());
+            rows.push(OptionRow {
+                label: self.main_name.clone(),
+                value: target.value(),
+                selected: to == Some(&target),
+                group: tr("gpui.taskSkippers").to_owned(),
+                face: Some("grand".into()),
+                state: Some(word(a)),
+                ..Default::default()
+            });
+        }
+        for (key, _, name) in self.sched_skippers().into_iter().filter(|c| c.0 != "grand") {
+            let target = Target::Skipper(key.clone());
+            let state = match self.sched_skipper_live(&key) {
+                Some(s) => word(s),
+                None => (tr("skippers.wordOff").to_owned(), t.text_3),
+            };
+            rows.push(OptionRow {
+                label: name,
+                value: target.value(),
+                selected: to == Some(&target),
+                group: tr("gpui.taskSkippers").to_owned(),
+                face: Some(key),
+                state: Some(state),
+                ..Default::default()
+            });
+        }
+        rows
+    }
+
+    /// A pick in a picker of the dialog.
+    pub(crate) fn task_pick(&mut self, field: &str, value: &str) {
+        let Some(d) = &mut self.task_dialog else { return };
+        match (&mut d.mode, field) {
+            (Mode::Send { to }, K_TO) => *to = Target::of(value),
+            (Mode::New { project, worktree, .. }, K_PROJECT) => {
+                // A new project starts on its main worktree.
+                if *project != value
+                    && let Some(p) = self.projects.iter().find(|p| p.name == value)
+                {
+                    *project = p.name.clone();
+                    *worktree = p.worktrees.iter().find(|w| w.is_main).or(p.worktrees.first()).map(|w| w.path.clone()).unwrap_or_default();
+                }
+            }
+            (Mode::New { kind, .. }, K_TYPE) => *kind = value.to_owned(),
+            _ => {}
+        }
+        d.refocus = Some(match field {
+            K_TO => TO_STOP,
+            K_PROJECT => PROJECT_STOP,
+            _ => TYPE_STOP,
+        });
+        self.task_check();
+    }
+
+    /// A picker's list closed: the keys go back to its trigger.
+    pub(crate) fn task_pick_closed(&mut self, field: &str) {
+        if let Some(d) = &mut self.task_dialog {
+            d.refocus = Some(match field {
+                K_TO => TO_STOP,
+                K_PROJECT => PROJECT_STOP,
+                _ => TYPE_STOP,
+            });
+        }
+    }
+
+    /// The Worktree Select's pick.
+    pub(crate) fn task_select(&mut self, key: &str, value: &str) {
+        if key != K_WORKTREE {
+            return;
+        }
+        if let Some(Dialog { mode: Mode::New { worktree, .. }, .. }) = &mut self.task_dialog {
+            *worktree = PathBuf::from(value);
+        }
+    }
+
+    // ---- Send ----
+
+    /// Ctrl+Enter, Send or Start. `replace`: Replace its task.
+    pub fn task_submit(&mut self, replace: bool, cx: &mut Context<Self>) {
+        let Some(d) = &self.task_dialog else { return };
+        if d.busy {
+            return;
+        }
+        if replace && !d.held {
+            return;
+        }
+        if !replace && self.task_unavailable() {
+            return;
+        }
+        if self.task_host_fault().is_some() {
+            return;
+        }
+        let text = self.input_text(K_TEXT).trim().to_owned();
+        let conn = if self.remote() { self.ledger_connection().cloned() } else { None };
+        if self.remote() && conn.is_none() {
+            return;
+        }
+        let socket = PathBuf::from(&self.socket);
+        let rt = self.rt.clone();
+        let work: Box<dyn FnOnce() -> Result<Done, Refusal> + Send> = match &d.mode {
+            Mode::Send { to: Some(target) } => {
+                let to = match target {
+                    Target::Session(id) => To::Session(id.clone()),
+                    Target::Skipper(key) => To::Skipper(
+                        self.sched_skippers().into_iter().find(|c| c.0 == *key).map_or_else(|| key.clone(), |c| c.1),
+                    ),
+                };
+                Box::new(move || match conn {
+                    Some(c) => {
+                        let to = match to {
+                            To::Session(session) => TaskTo::Session { session },
+                            To::Skipper(scope) => TaskTo::Skipper { scope },
+                        };
+                        rt.block_on(data::task_send(&c, to, text, replace)).map_err(host_words).map(|_| Done::Sent)
+                    }
+                    None => send::send(&cli()?, &socket, &to, &text, replace).map(|_| Done::Sent),
+                })
+            }
+            Mode::New { worktree, kind, .. } => {
+                let (worktree, kind) = (worktree.clone(), kind.clone());
+                crate::store::set("task_dialog_type", Some(&kind));
+                let task = (!text.is_empty()).then_some(text);
+                Box::new(move || match conn {
+                    Some(c) => rt
+                        .block_on(data::task_start(&c, worktree.display().to_string(), kind, task))
+                        .map(|s| Done::Started(s.id))
+                        .map_err(host_words),
+                    None => send::start(&cli()?, &socket, &worktree, &kind, task.as_deref()).map(Done::Started),
+                })
+            }
+            Mode::Send { to: None } => return,
+        };
+        if let Some(d) = &mut self.task_dialog {
+            d.busy = true;
+        }
+        self.bg(cx, work, |this, result, cx| {
+            if let Some(d) = &mut this.task_dialog {
+                d.busy = false;
+            }
+            match result {
+                Ok(Done::Sent) => this.close_task_dialog(),
+                Ok(Done::Started(id)) => {
+                    this.close_task_dialog();
+                    this.task_show = Some(id);
+                    this.task_show_new();
+                }
+                Err(r) => {
+                    let held = matches!(r, Refusal::Held(_));
+                    // The CLI's line names uids and flags: the dialog's own words say it.
+                    let session = match this.task_dialog.as_ref().map(|d| &d.mode) {
+                        Some(Mode::Send { to: Some(Target::Session(id)) }) => Some(id.clone()),
+                        _ => None,
+                    };
+                    let line = match (&r, session) {
+                        (Refusal::Held(_), Some(id)) => this.session_fault(&id).0.unwrap_or_else(|| r.to_string()),
+                        _ => r.to_string(),
+                    };
+                    if let Some(d) = &mut this.task_dialog {
+                        d.held = held;
+                        d.error = Some(line);
+                    }
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    /// A session New session in project… started: it shows once skiffd lists it.
+    pub(crate) fn task_show_new(&mut self) {
+        let Some(id) = self.task_show.clone() else { return };
+        if self.screens.iter().any(|s| s.info.id == id) {
+            self.task_show = None;
+            self.show_session(&id);
+            self.keys = crate::Keys::Terminal;
+        }
+    }
+
+    // ---- Keys ----
+
+    /// A key while the dialog is open. False: the field with the keys types it.
+    pub(crate) fn task_key(&mut self, key: &str, m: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Ctrl+Enter confirms from any field: Enter in the task adds a line.
+        if key == "enter" && (m.control || m.platform) && !m.alt {
+            self.task_submit(false, cx);
+            return true;
+        }
+        let Some(name) = self.input_focus.clone().filter(|n| owns(n)) else {
+            // A trigger or a button has the keys. The Kit took Enter, Tab and Escape.
+            match key {
+                "escape" => self.dialog_cancel(),
+                "enter" => self.dialog_enter(window, cx),
+                "tab" => self.dialog_tab(m.shift, window, cx),
+                _ => {}
+            }
+            return true;
+        };
+        let open = self.choices_open(&name);
+        let bare = !m.control && !m.alt && !m.platform;
+        match key {
+            "escape" if !open => {
+                self.dialog_cancel();
+                true
+            }
+            "tab" if bare && !open => {
+                self.input_blur(window, cx);
+                self.dialog_tab(m.shift, window, cx);
+                true
+            }
+            _ => self.input_key(key, m, window, cx),
+        }
+    }
+
+    // ---- View ----
+
+    fn task_label(&self, words: &str) -> AnyElement {
+        div()
+            .h(px(20.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(self.tokens.text_2))
+            .child(words.to_owned())
+            .into_any_element()
+    }
+
+    fn task_picker(&self, field: &str, stop_name: &'static str, label: &str, search: &str, pick: (Option<AnyElement>, String, String, bool), width: f32, cx: &Context<Self>) -> AnyElement {
+        let (lead, value, hint, empty) = pick;
+        let p = Pick {
+            lead,
+            value,
+            hint,
+            empty,
+            handle: stop(stop_name, cx),
+            mark: None,
+            lit: false,
+            width,
+            front: true,
+            disabled: self.task_dialog.as_ref().is_some_and(|d| d.busy),
+        };
+        div()
+            .h(px(32.))
+            .w_full()
+            // The Combobox confirms Ctrl+Enter on its trigger: here it is the dialog's send.
+            .capture_action(cx.listener(|this, a: &gpui::base::actions::Confirm, _, cx| {
+                if a.secondary {
+                    this.task_submit(false, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(self.pick_box(field, label, search, p, cx))
+            .into_any_element()
+    }
+
+    fn task_text_box(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let t = self.tokens;
+        let look = Look { mono: false, size: 13., medium: false };
+        div()
+            .id("task-text")
+            .w_full()
+            .min_h(px(96.))
+            .max_h(px(14. * 18. + 16.))
+            .overflow_y_scroll()
+            .px(px(11.))
+            .py(px(8.))
+            .rounded(px(6.))
+            .bg(self.field_fill())
+            .border_1()
+            .border_color(if self.input_focused(K_TEXT) { rgb(t.text_3).into() } else { gpui::transparent_black() })
+            // A press anywhere in the box gives the task field the keys.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.input_focus = Some(K_TEXT.to_owned());
+                    cx.notify();
+                }),
+            )
+            // Ctrl+Enter sends from the task; Enter adds a line. Escape closes the dialog.
+            .capture_action(cx.listener(|this, a: &gpui::base::input::Enter, _, cx| {
+                if a.secondary {
+                    this.task_submit(false, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui::base::input::Escape, _, cx| {
+                this.dialog_cancel();
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(self.input_el(K_TEXT, look, t.text, tr("gpui.taskPlaceholder"), window, cx))
+            .into_any_element()
+    }
+
+    /// The dialog on screen.
+    pub(crate) fn task_view(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let d = self.task_dialog.as_ref()?;
+        let t = self.tokens;
+        let width = 480.;
+        let inner = width - 40.;
+        let mut body = div().flex_none().flex().flex_col().gap(px(6.)).px(px(20.)).pt(px(16.)).pb(px(16.));
+        let fault = self.task_host_fault().or_else(|| d.error.clone());
+        let error = fault.map(|words| {
+            div()
+                .w_full()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(rgb(t.error_text))
+                .child(words)
+                .into_any_element()
+        });
+        let (title, action) = match &d.mode {
+            Mode::Send { to } => {
+                let (lead, value, hint) = match to {
+                    Some(Target::Session(id)) => match self.screens.iter().map(|s| &s.info).find(|s| s.id == *id) {
+                        Some(s) if s.coordinator => (Some(self.face(None, 20.)), self.main_name.clone(), tr("gpui.taskSkipperWord").to_owned()),
+                        Some(s) => {
+                            let place = self.session_place(s).map(|pl| {
+                                let p = &self.projects[pl.project];
+                                let w = worktrees(p)[pl.worktree];
+                                (p.name.clone(), w.branch.clone().unwrap_or_else(|| crate::base_name(&w.path)))
+                            });
+                            (
+                                place.as_ref().and_then(|(p, _)| self.project_mark(p, 16.)),
+                                self.card_name(s),
+                                place.map(|(p, w)| format!("{p} · {w}")).unwrap_or_default(),
+                            )
+                        }
+                        None => (None, id.chars().take(8).collect(), String::new()),
+                    },
+                    Some(Target::Skipper(key)) => (Some(self.face(Some(key), 20.)), self.sched_skipper_name(key), tr("gpui.taskSkipperWord").to_owned()),
+                    None => (None, tr("gpui.taskChoose").to_owned(), String::new()),
+                };
+                let empty = to.is_none();
+                body = body
+                    .child(self.task_label(tr("gpui.taskTo")))
+                    .child(self.task_picker(K_TO, TO_STOP, tr("gpui.taskTo"), tr("gpui.taskSearchTargets"), (lead, value, hint, empty), inner, cx))
+                    .children(error)
+                    .child(div().h(px(6.)))
+                    .child(self.task_label(tr("gpui.taskText")))
+                    .child(self.task_text_box(window, cx));
+                (tr("gpui.taskSendTitle"), tr("gpui.taskSend"))
+            }
+            Mode::New { project, worktree, kind } => {
+                let p = self.projects.iter().find(|p| p.name == *project);
+                let hint = p.map(|p| if self.remote() { p.path.display().to_string() } else { crate::view::short_path(&p.path) }).unwrap_or_default();
+                let wts: Vec<(String, String)> = p
+                    .map(|p| worktrees(p).into_iter().map(|w| (w.path.display().to_string(), w.branch.clone().unwrap_or_else(|| crate::base_name(&w.path)))).collect())
+                    .unwrap_or_default();
+                let shown = wts.iter().find(|(v, _)| *v == worktree.display().to_string()).map(|(_, l)| l.clone()).unwrap_or_default();
+                let task = self.ledger.editor.task_types().iter().flatten().find(|x| x.name == *kind);
+                let type_lead = task.map(|x| self.agent_glyph(&x.agent, x.command.as_deref(), 14.));
+                let type_hint = task.map(|x| match &x.model { Some(m) => format!("{} · {m}", x.agent), None => x.agent.clone() }).unwrap_or_default();
+                let type_value = if kind.is_empty() { tr("gpui.taskChooseType").to_owned() } else { kind.clone() };
+                let half = (inner - 12.) / 2.;
+                body = body
+                    .child(self.task_label(tr("gpui.taskProject")))
+                    .child(self.task_picker(K_PROJECT, PROJECT_STOP, tr("gpui.taskProject"), tr("gpui.searchProjects"), (self.project_mark(project, 16.), project.clone(), hint, false), inner, cx))
+                    .child(div().h(px(6.)))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .w(px(half))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.))
+                                    .child(self.task_label(tr("gpui.taskWorktree")))
+                                    .child(div().h(px(32.)).rounded(px(6.)).bg(self.field_fill()).border_1().border_color(rgb(t.rule)).child(self.set_picker(
+                                        K_WORKTREE,
+                                        tr("gpui.taskWorktree"),
+                                        &shown,
+                                        false,
+                                        wts.clone(),
+                                        &worktree.display().to_string(),
+                                        cx,
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .w(px(half))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(6.))
+                                    .child(self.task_label(tr("gpui.taskType")))
+                                    .child(self.task_picker(K_TYPE, TYPE_STOP, tr("gpui.taskType"), tr("gpui.searchTaskTypes"), (type_lead, type_value, type_hint, kind.is_empty()), half, cx)),
+                            ),
+                    )
+                    .children(error)
+                    .child(div().h(px(6.)))
+                    .child(self.task_label(tr("gpui.taskTextOptional")))
+                    .child(self.task_text_box(window, cx));
+                (tr("gpui.taskNewTitle"), tr("gpui.taskStart"))
+            }
+        };
+        Some(self.dialog_of(title.to_owned(), width, vec![body.into_any_element()], Vec::new(), action.to_owned(), d.busy, cx))
+    }
+
+    /// The foot's left side: the confirm key, and Replace its task when the
+    /// session holds one.
+    pub(crate) fn task_extra(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let d = self.task_dialog.as_ref()?;
+        let t = self.tokens;
+        let words = if matches!(d.mode, Mode::Send { .. }) { tr("gpui.taskKeySend") } else { tr("gpui.taskKeyStart") };
+        let enter = if cfg!(target_os = "macos") { "⌘+Enter" } else { "Ctrl+Enter" };
+        let hint = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(11.))
+            .text_color(rgb(t.text_3))
+            .child(
+                div()
+                    .px(px(5.))
+                    .h(px(18.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(t.rule_strong))
+                    .font_family("JetBrains Mono")
+                    .child(enter),
+            )
+            .child(words);
+        let replace = (d.held && matches!(d.mode, Mode::Send { .. })).then(|| {
+            let pressed = crate::tree::rgba_of(t.text, 0.14);
+            crate::prompt::foot_button("task-replace", REPLACE, tr("gpui.taskReplace"), t, cx)
+                .flex_none()
+                .px(px(12.))
+                .disabled(d.busy)
+                .bg(t.btn_fill())
+                .hover(move |s| s.bg(pressed))
+                .text_color(rgb(t.danger))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.task_submit(true, cx);
+                    cx.notify();
+                }))
+        });
+        // Replace takes the hint's place: the foot has room for one.
+        Some(match replace {
+            Some(button) => div().flex_1().min_w_0().flex().items_center().child(button).into_any_element(),
+            None => hint.into_any_element(),
+        })
+    }
+}
