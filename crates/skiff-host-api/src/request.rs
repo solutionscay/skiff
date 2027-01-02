@@ -3,6 +3,16 @@ use serde::{Deserialize, Serialize};
 use crate::wire::bytes;
 use crate::{AgentEdit, Group, HostFileScope, HostWho, InputOrigin, ProjectEdit, ProjectFleet, ReadPurpose, SessionSpec, SkipperEdit, UsageRefresh};
 
+/// Where `task_send` sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskTo {
+    /// A session of the Host's skiffd, by its full id.
+    Session { session: String },
+    /// A project or fleet Skipper: a project, `project:NAME` or `fleet:NAME`.
+    Skipper { scope: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
@@ -377,6 +387,29 @@ pub enum Request {
     /// of add, edit, rm, pause, resume, run-now.
     ScheduleCall {
         args: Vec<String>,
+    },
+    /// Sends `task` to `to` as the person, with the Host's `skiff` CLI:
+    /// `ledger add --send --enter` for a session, `ledger handoff` for a
+    /// Skipper. Answers `ok`. A session that holds another task of the
+    /// person's, sent or blocked, is `conflict`, and nothing is sent: with
+    /// `replace` that task closes as interrupted, and the turn stops first.
+    /// Any other refusal is `invalid` with the CLI's line. Not retried: the
+    /// task may have gone in.
+    TaskSend {
+        to: TaskTo,
+        task: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
+    },
+    /// Starts a session of the task type `task_type` in `worktree`, a
+    /// worktree of an open project on the Host. With `task`, the agent gets
+    /// it as its first message, as a ledger task (`skiff new --task`).
+    /// Answers `session`. Not retried: the session may have started.
+    TaskStart {
+        worktree: String,
+        task_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
     },
     /// Answers `skipper`.
     SkipperSettings,

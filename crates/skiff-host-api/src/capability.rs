@@ -35,6 +35,7 @@ pub const SCHEDULES: &str = "schedules";
 pub const SESSION_LOG: &str = "session_log";
 pub const DISK_USE: &str = "disk_use";
 pub const SKIPPER_CLEANUP: &str = "skipper_cleanup";
+pub const TASK_SEND: &str = "task_send";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capability {
@@ -154,6 +155,15 @@ impl Capability {
     /// never a ledger row, never a project. Data plane.
     pub fn skipper_cleanup() -> Self {
         Self::new(SKIPPER_CLEANUP, 1)
+    }
+    /// Send a task as the person: to a session as a ledger task row, sent
+    /// and confirmed; to a project or fleet Skipper as a hand-off, which
+    /// starts it when it does not run; or to a new session of a task type
+    /// in an open project's worktree, as its first message. The Host runs
+    /// its own `skiff` CLI for each, so the ledger, the result folders and
+    /// the watch notices are the CLI's. Grants no other ledger write.
+    pub fn task_send() -> Self {
+        Self::new(TASK_SEND, 1)
     }
     /// Read the Host's schedules with their newest runs, check a cron line,
     /// and change schedules through `skiff schedule` on the Host, its only
