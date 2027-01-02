@@ -281,31 +281,36 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         replace: false,
         confirmed: Vec::new(),
     };
+    // The uid of the row this call adds: never another row of the pane.
+    let mut inserted = None;
     let sent = match crate::skipper::ready(c, &info.id).await {
-        Ok(_) => crate::ledger::run(socket, add, person).await,
+        Ok(_) => crate::ledger::run_adding(socket, add, person, &mut inserted).await,
         Err(e) => Err(e),
     };
     if !json {
         return sent;
     }
-    // The new session's one task, as the ledger holds it now.
-    let row = skiff_client::ledger::path()
-        .and_then(|f| skiff_client::ledger::open_read(&f))
-        .and_then(|db| skiff_client::ledger::rows_with(&db, "WHERE pane_id = ?1 AND kind = 'task'", &[&info.id]))
-        .ok()
-        .and_then(|rows| rows.into_iter().last());
     let (code, error) = match &sent {
         Ok(code) => (*code, None),
         Err(e) => (1, Some(format!("{e:#}"))),
     };
-    let doc = serde_json::json!({
-        "session": info,
-        "task": row.map(|r| serde_json::json!({ "uid": r.uid, "state": r.state })),
-        "code": code,
-        "error": error,
+    let task = task_doc(inserted.as_deref(), |uid| {
+        let file = skiff_client::ledger::path().ok()?;
+        skiff_client::ledger::by_uid(&file, uid).ok().flatten().map(|r| r.state)
     });
+    let doc = serde_json::json!({ "session": info, "task": task, "code": code, "error": error });
     print::json(&doc)?;
     Ok(code)
+}
+
+/// The `task` field of `new --task --json`: the row this call inserted,
+/// with its state read by that uid alone. No insert: no task. A state that
+/// cannot be read is null; the uid stays.
+fn task_doc(inserted: Option<&str>, state_of: impl FnOnce(&str) -> Option<String>) -> serde_json::Value {
+    match inserted {
+        Some(uid) => serde_json::json!({ "uid": uid, "state": state_of(uid) }),
+        None => serde_json::Value::Null,
+    }
 }
 
 /// `create` that prints nothing: `new --task --json` prints at the end.
@@ -1206,5 +1211,22 @@ mod tests {
         for fg in [None, Some("bash"), Some("sh"), Some("vim"), Some("node")] {
             assert!(!super::is_agent(&s("agent", Idle, fg)), "{fg:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod task_doc_tests {
+    use super::task_doc;
+
+    /// The report names only the row this call inserted. With no insert it
+    /// names no task, whatever rows the pane has: the lookup never runs.
+    #[test]
+    fn the_report_names_only_the_inserted_row() {
+        assert!(task_doc(None, |_| panic!("no lookup without an insert")).is_null());
+        let doc = task_doc(Some("aa000001"), |uid| (uid == "aa000001").then(|| "pending".to_owned()));
+        assert_eq!(doc["uid"], "aa000001");
+        assert_eq!(doc["state"], "pending");
+        // A state that cannot be read keeps the uid.
+        assert_eq!(task_doc(Some("aa000002"), |_| None)["uid"], "aa000002");
     }
 }

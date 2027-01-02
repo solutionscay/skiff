@@ -500,20 +500,37 @@ pub async fn task_run(c: &HostConnection, request: Request) -> Result<skiff_host
         Request::TaskSend { op, .. } | Request::TaskStart { op, .. } => op.clone(),
         _ => return Err(Error::Invalid { message: "not a task request".into() }),
     };
+    task_poll(c, &op, Some(request)).await
+}
+
+/// The result of the operation `op`, asked only by `task_status`: after an
+/// unknown result, the request never goes again. A Host that no longer
+/// knows `op` answers a report with `lost`: the result stays unknown.
+pub async fn task_status(c: &HostConnection, op: &str) -> Result<skiff_host_api::TaskReport, Error> {
+    task_poll(c, op, None).await
+}
+
+async fn task_poll(c: &HostConnection, op: &str, mut request: Option<Request>) -> Result<skiff_host_api::TaskReport, Error> {
     let until = tokio::time::Instant::now() + TASK_DEADLINE;
-    let mut asked = false;
     loop {
-        let step = if asked { c.request(Request::TaskStatus { op: op.clone() }).await } else { c.request(request.clone()).await };
+        let asked_status = request.is_none();
+        let step = match request.take() {
+            Some(r) => c.request(r).await,
+            None => c.request(Request::TaskStatus { op: op.to_owned() }).await,
+        };
         match step {
             Ok(Response::TaskOp { op: state }) => {
-                asked = true;
                 if let Some(report) = state.report {
                     return Ok(report);
                 }
             }
             Ok(_) => unreachable!("checked by Request::accepts"),
-            // The Host may have started it: ask by the op from here on.
-            Err(Error::TimedOut | Error::TransportLost | Error::HostBusy) => asked = true,
+            Err(Error::NotFound { .. }) if asked_status => {
+                return Ok(skiff_host_api::TaskReport { lost: true, ..Default::default() });
+            }
+            // No answer: the Host may have started it. From here on only
+            // its state is asked. A busy Host started nothing: that is an error.
+            Err(Error::TimedOut | Error::TransportLost) => {}
             Err(e) => return Err(e),
         }
         if tokio::time::Instant::now() >= until {

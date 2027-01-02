@@ -253,6 +253,18 @@ pub enum LedgerCmd {
         /// With --replace: the uids the person confirmed, as for `add`.
         #[arg(long, value_name = "UIDS", value_delimiter = ',', requires = "replace")]
         confirmed: Vec<String>,
+        /// The pane the caller expects the task to go to. Under that pane's
+        /// lock, a row with another pane, generation or task text refuses:
+        /// nothing stops and nothing is sent.
+        #[arg(long, value_name = "ID")]
+        expect_pane: Option<String>,
+        /// With --expect-pane: the pane's generation at the send.
+        #[arg(long, value_name = "N", requires = "expect_pane")]
+        expect_gen: Option<i64>,
+        /// With --expect-pane: the task text the caller shows, read from
+        /// stdin with `-`.
+        #[arg(long, value_name = "TEXT", requires = "expect_pane")]
+        expect_task: Option<String>,
     },
     /// Change a task. Only the given fields change. With no field it exits 1
     /// and changes nothing. A new pane, or the state

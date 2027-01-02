@@ -104,6 +104,69 @@ fn confirmed_match(mut now: Vec<&str>, confirmed: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// What `ledger send --expect-pane` holds the row to.
+pub(super) struct Expected {
+    pub pane: String,
+    pub gen: Option<i64>,
+    pub task: Option<String>,
+}
+
+/// The row still goes to the expected pane, at its generation, with the
+/// expected text. Read under the expected pane's lock.
+pub(super) fn expected_match(row: &skiff_client::ledger::Row, e: &Expected) -> Result<()> {
+    let pane_ok = row.pane_id.as_deref() == Some(e.pane.as_str());
+    let gen_ok = e.gen.is_none() || row.pane_gen == e.gen;
+    let task_ok = e.task.as_deref().is_none_or(|t| t.trim() == row.task.trim());
+    if pane_ok && gen_ok && task_ok {
+        return Ok(());
+    }
+    let first = row.task.lines().next().unwrap_or_default();
+    let first: String = first.chars().take(60).collect();
+    bail!(
+        "task {} changed since it was shown: it goes to {} (generation {}) with \"{first}\". Nothing was stopped or sent",
+        row.uid,
+        row.pane_id.as_deref().unwrap_or("no pane"),
+        row.pane_gen.map_or_else(|| "?".to_owned(), |g| g.to_string())
+    )
+}
+
+/// The file in a hand-off's folder that says its new Skipper has not had
+/// its first message yet. It holds that Skipper's session id.
+const FIRST_OWED: &str = ".first-message";
+
+fn first_owed_file(row: &skiff_client::ledger::Row) -> Option<std::path::PathBuf> {
+    row.work_dir.as_deref().map(|d| Path::new(d).join(FIRST_OWED))
+}
+
+fn first_message_owed(row: &skiff_client::ledger::Row, session: &str) {
+    if let Some(f) = first_owed_file(row) {
+        if let Err(e) = std::fs::write(&f, session) {
+            eprintln!("skiff: cannot write {}: {e}", f.display());
+        }
+    }
+}
+
+fn first_message_sent(row: &skiff_client::ledger::Row) {
+    if let Some(f) = first_owed_file(row) {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+/// The first message a hand-off's new Skipper still needs: the row's pane
+/// is the session that started for it, and its instructions never went in.
+fn first_message_due(row: &skiff_client::ledger::Row) -> Result<Option<String>> {
+    let Some(f) = first_owed_file(row) else { return Ok(None) };
+    let Ok(session) = std::fs::read_to_string(&f) else { return Ok(None) };
+    if row.pane_id.as_deref() != Some(session.trim()) {
+        return Ok(None);
+    }
+    let scope = match skiff_client::skipper::scope_fleet(&row.project) {
+        Some(fleet) => skiff_client::skipper::Scope::Fleet(fleet.to_owned()),
+        None => skiff_client::skipper::Scope::Project(row.project.clone()),
+    };
+    Ok(Some(skiff_client::skipper::first_message(&skiff_core::config::load()?, &scope)?))
+}
+
 /// True when `ledger update` was given no field to change.
 pub(super) fn no_change(fields: &[&Option<String>]) -> bool {
     fields.iter().all(|f| f.is_none())
@@ -128,7 +191,9 @@ fn task_text(task: String) -> Result<String> {
     Ok(read_stdin()?.trim_end().to_string())
 }
 
-pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Result<i32> {
+/// `inserted`: the uid of the row this call added, set as soon as it exists,
+/// so a later error still names it.
+pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<String>) -> Result<i32> {
     match cmd {
         LedgerCmd::Add { pane: p, task, title, plan: is_plan, parent, project, state: st, result, reference, task_type, expect, send, enter, shell, replace, confirmed } => {
             let task_type = task_type.as_deref().map(skiff_core::tasks::check_name).transpose()?.map(str::to_string);
@@ -172,6 +237,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
             let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held, None, shell).await?;
             let new = New { plan: is_plan, parent, pane_id, pane_gen, project, task, title, state: st, result, reference, task_type, socket: here, owner, handoff: false, expects };
             let uid = insert_and_print(&mut db, &file, new)?;
+            *inserted = Some(uid.clone());
             // The stop failed: the task waits as `ledger send --replace` leaves it.
             if let Some(code) = stopped {
                 eprintln!("skiff: task {uid} stays pending. Send it with: skiff ledger send {uid} --enter --replace");
@@ -239,6 +305,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 expects,
             };
             let uid = insert_and_print(&mut db, &file, new)?;
+            *inserted = Some(uid.clone());
             let row = one(&db, &uid)?;
             if !no_brief {
                 if let Err(e) = write_brief(socket, &db, &row, &s.id, ps.created).await {
@@ -247,12 +314,19 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
             }
             let mut text = message(&row);
             if ps.created {
-                // A new agent takes its instructions first, then the task, in one turn.
+                // A new agent takes its instructions first, then the task, in
+                // one turn. Until they go in, the hand-off's folder says so:
+                // `ledger send` of this row then sends them again.
+                first_message_owed(&row, &s.id);
                 text = format!("{} Then take this hand-off. {text}", skiff_client::skipper::first_message(&skiff_core::config::load()?, &scope)?);
                 crate::skipper::ready(&c, &s.id).await?;
                 super::say(&format!("started the {name} Skipper"));
             }
-            return send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false }).await;
+            let code = send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false }).await?;
+            if ps.created && matches!(code, 0 | 8 | 11) {
+                first_message_sent(&row);
+            }
+            return Ok(code);
         }
         LedgerCmd::Brief { id, json } => {
             let db = open()?;
@@ -273,19 +347,28 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 }
             }
         }
-        LedgerCmd::Send { id, text, enter, shell, replace, confirmed } => {
+        LedgerCmd::Send { id, text, enter, shell, replace, confirmed, expect_pane, expect_gen, expect_task } => {
             let file = path()?;
             let mut db = open()?;
             let caller = check_writer(socket, &db, person).await?;
             let row = one(&db, &id)?;
             caller.check(&row)?;
+            let expected = match expect_pane {
+                Some(pane) => Some(Expected { pane, gen: expect_gen, task: expect_task.map(task_text).transpose()? }),
+                None => None,
+            };
             // A hand-off goes to a Skipper, which holds many. A task's pane
             // is held from the check to the end of the send; the row is read
-            // again under the lock.
-            let (_lock, row) = match row.pane_id.as_deref().filter(|_| row.kind == "task") {
-                Some(p) => (Some(pane_lock(&file, p)?), one(&db, &id)?),
-                None => (None, row),
+            // again under the lock. With --expect-pane, the lock is the
+            // expected pane's, and the row must still go there as it was.
+            let (_lock, row) = match (&expected, row.pane_id.as_deref().filter(|_| row.kind == "task")) {
+                (Some(e), _) => (Some(pane_lock(&file, &e.pane)?), one(&db, &id)?),
+                (None, Some(p)) => (Some(pane_lock(&file, p)?), one(&db, &id)?),
+                (None, None) => (None, row),
             };
+            if let Some(e) = &expected {
+                expected_match(&row, e)?;
+            }
             let held = match row.pane_id.as_deref().filter(|_| row.kind == "task") {
                 Some(p) => holders(&db, p, socket, &row.owner, Some(row.id))?,
                 None => Vec::new(),
@@ -295,7 +378,16 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
             if let Some(code) = stop_for_replace(&mut db, socket, row.pane_id.as_deref(), &held, Some(&row), shell).await? {
                 return Ok(code);
             }
+            // A new Skipper whose first message did not go in gets it now, before the hand-off.
+            let first = if row.is_handoff() && text.is_empty() { first_message_due(&row)? } else { None };
+            let text = match &first {
+                Some(f) => vec![format!("{f} Then take this hand-off. {}", message(&row))],
+                None => text,
+            };
             let code = send_row(socket, &db, &row, SendOpts { text, enter, shell }).await?;
+            if first.is_some() && matches!(code, 0 | 8 | 11) {
+                first_message_sent(&row);
+            }
             return replaced(&mut db, &held, code);
         }
         LedgerCmd::Update { id, state: st, result, task, title, pane: p, project, parent, reference, task_type, outcome, expect, commit } => {
@@ -614,5 +706,27 @@ mod confirmed_tests {
         assert!(confirmed_match(vec![], &c(&["a"])).is_err());
         // No confirmed list: the CLI's own --replace, as before.
         assert!(confirmed_match(vec!["a"], &[]).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod expected_tests {
+    use super::{expected_match, Expected};
+
+    fn row(pane: &str, gen: i64, task: &str) -> skiff_client::ledger::Row {
+        let mut r = crate::watch::tests::row(1, "aa000001", pane, "pending", Some(gen));
+        r.task = task.into();
+        r
+    }
+
+    /// Send again goes only to the pane, generation and text the dialog
+    /// showed: a row moved to another pane, a restarted pane or new text refuse.
+    #[test]
+    fn send_again_refuses_a_changed_row() {
+        let e = Expected { pane: "p1".into(), gen: Some(3), task: Some("Fix the total.".into()) };
+        assert!(expected_match(&row("p1", 3, "Fix the total.\n"), &e).is_ok());
+        assert!(expected_match(&row("p2", 3, "Fix the total."), &e).is_err());
+        assert!(expected_match(&row("p1", 4, "Fix the total."), &e).is_err());
+        assert!(expected_match(&row("p1", 3, "Delete the repo."), &e).is_err());
     }
 }

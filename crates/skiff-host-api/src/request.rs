@@ -11,9 +11,15 @@ pub enum TaskTo {
     Session { session: String },
     /// A project or fleet Skipper: a project, `project:NAME` or `fleet:NAME`.
     Skipper { scope: String },
-    /// A pending task of the ledger, by uid, sent again to its own pane
-    /// (`skiff ledger send UID --enter`). `task` is not read.
-    Task { uid: String },
+    /// A pending task of the ledger, by uid, sent again (`skiff ledger send
+    /// UID --enter`) only while it still goes to `pane`, at `generation`, with the
+    /// request's `task` as its text. The CLI checks that under the pane's lock.
+    Task {
+        uid: String,
+        pane: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<i64>,
+    },
 }
 
 /// How far a send got.
@@ -49,6 +55,13 @@ pub struct TaskReport {
     /// nothing was stopped or sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// A task sent again changed since it was shown: another pane,
+    /// generation or text. Nothing was stopped or sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
+    /// The Host no longer knows the operation: its result is not known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost: bool,
 }
 
 /// An operation of `task_send`, by the id the client gave it.
@@ -447,7 +460,7 @@ pub enum Request {
     /// retry after a lost reply cannot send twice. A session that holds
     /// tasks of the person's refuses (`held`); with `replace`, `confirmed`
     /// names those tasks, and the CLI compares them under the pane lock
-    /// before it stops a turn.
+    /// before it stops a turn. `replace` with no `confirmed` is refused.
     TaskSend {
         op: String,
         to: TaskTo,

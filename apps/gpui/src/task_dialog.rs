@@ -89,10 +89,44 @@ pub struct Dialog {
     /// A picker's list closed: its trigger takes the keys back.
     pub refocus: Option<&'static str>,
     /// A task row the last send made, not delivered: Send sends it again.
-    pending: Option<String>,
+    pending: Option<Pending>,
     /// The Host operation of this draft. A retry after an unknown result
     /// asks for the same one, so the Host never runs it twice.
     op: Option<String>,
+    /// The last Host send got no answer: the next Send only asks its state.
+    uncertain: bool,
+    /// When the last send started, for a lost one: sessions after it.
+    sent_at: u64,
+}
+
+/// A task row the last send made, not delivered, as the dialog shows it:
+/// Send again goes only while the row still goes there with this text.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Pending {
+    uid: String,
+    pane: String,
+    generation: Option<i64>,
+    text: String,
+}
+
+/// What the Replace button showed: its target and the exact tasks. The
+/// click replaces these or nothing.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Shown {
+    target: String,
+    pending: Option<String>,
+    held: Vec<String>,
+}
+
+/// The click may replace: the dialog still shows the same target and the
+/// same tasks it showed when it drew the button.
+fn same_selection(shown: &Shown, now: Option<&Shown>) -> bool {
+    now.is_some_and(|n| {
+        let (mut a, mut b) = (shown.held.clone(), n.held.clone());
+        a.sort();
+        b.sort();
+        n.target == shown.target && n.pending == shown.pending && a == b && !a.is_empty()
+    })
 }
 
 /// Why Send is off, from the live sessions and ledger.
@@ -156,7 +190,7 @@ fn host_request(op: String, work: Work) -> Request {
             to: match to {
                 To::Session(session) => TaskTo::Session { session },
                 To::Skipper(scope) => TaskTo::Skipper { scope },
-                To::Task(uid) => TaskTo::Task { uid },
+                To::Task { uid, pane, generation } => TaskTo::Task { uid, pane, generation },
             },
             task: text,
             replace,
@@ -219,7 +253,7 @@ impl Workspace {
             self.input_set(key, "", false);
         }
         self.input_set(K_TEXT, "", true);
-        self.task_dialog = Some(Dialog { mode, error: None, busy: false, refocus: None, pending: None, op: None });
+        self.task_dialog = Some(Dialog { mode, error: None, busy: false, refocus: None, pending: None, op: None, uncertain: false, sent_at: 0 });
         // The task types come with the schedules' read.
         self.load_schedules(cx);
         self.input_focus = Some(K_TEXT.to_owned());
@@ -276,7 +310,7 @@ impl Workspace {
         }
         let d = self.task_dialog.as_ref()?;
         let Mode::Send { to: Some(Target::Session(id)) } = &d.mode else { return None };
-        self.session_fault(id, d.pending.as_deref())
+        self.session_fault(id, d.pending.as_ref().map(|p| p.uid.as_str()))
     }
 
     fn session_fault(&self, id: &str, pending: Option<&str>) -> Option<Fault> {
@@ -333,6 +367,7 @@ impl Workspace {
         {
             d.error = None;
             d.op = None;
+            d.uncertain = false;
         }
     }
 
@@ -519,32 +554,80 @@ impl Workspace {
 
     // ---- Send ----
 
-    /// Ctrl+Enter, Send or Start. `replace`: Replace its task, for the
-    /// tasks the dialog shows now: their uids go with the send, and the CLI
-    /// refuses under the pane lock when the pane holds any other set.
+    /// What the Replace button shows now: the target and the held tasks.
+    fn replace_shown(&self) -> Option<Shown> {
+        let d = self.task_dialog.as_ref()?;
+        let Mode::Send { to: Some(target) } = &d.mode else { return None };
+        let f = self.task_fault()?;
+        (!f.held.is_empty()).then(|| Shown { target: target.value(), pending: d.pending.as_ref().map(|p| p.uid.clone()), held: f.held })
+    }
+
+    /// Replace its task(s): the click carries what the button showed. A
+    /// selection that changed since then replaces nothing; the dialog draws
+    /// again and asks for a new click.
+    fn task_replace(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        if !same_selection(&shown, self.replace_shown().as_ref()) {
+            if let Some(d) = &mut self.task_dialog {
+                d.error = Some(tr("gpui.taskReplaceChanged").to_owned());
+            }
+            return;
+        }
+        self.task_run(Some(shown.held), cx);
+    }
+
+    /// Ctrl+Enter, Send or Start.
     pub fn task_submit(&mut self, replace: bool, cx: &mut Context<Self>) {
+        if replace {
+            // Only the Replace button replaces, with the tasks it showed.
+            return;
+        }
+        self.task_run(None, cx);
+    }
+
+    /// One send. `confirmed`: Replace, with the tasks the person saw; the
+    /// CLI refuses under the pane lock when the pane holds any other set.
+    fn task_run(&mut self, confirmed: Option<Vec<String>>, cx: &mut Context<Self>) {
         let Some(d) = &self.task_dialog else { return };
         if d.busy || self.task_host_fault().is_some() {
             return;
         }
-        let confirmed = if replace {
-            match self.task_fault() {
-                Some(f) if !f.held.is_empty() => f.held,
-                _ => return,
-            }
-        } else {
-            if self.task_unavailable() {
-                return;
-            }
-            Vec::new()
-        };
+        let replace = confirmed.is_some();
+        if !replace && self.task_unavailable() {
+            return;
+        }
+        let confirmed = confirmed.unwrap_or_default();
         let text = self.input_text(K_TEXT).trim().to_owned();
         let conn = if self.remote() { self.ledger_connection().cloned() } else { None };
         if self.remote() && conn.is_none() {
             return;
         }
+        // An unknown result: ask the Host for that send's state, never send it again.
+        if let (Some(c), true, Some(op)) = (&conn, d.uncertain, d.op.clone()) {
+            let (c, rt) = (c.clone(), self.rt.clone());
+            if let Some(d) = &mut self.task_dialog {
+                d.busy = true;
+                d.error = None;
+            }
+            self.bg(
+                cx,
+                move || match rt.block_on(data::task_status(&c, &op)) {
+                    Ok(report) => (report, true),
+                    Err(e) => (TaskReport { error: Some(host_line(&e)), ..Default::default() }, false),
+                },
+                |this, (report, known): (TaskReport, bool), cx| {
+                    this.task_done(report, known);
+                    cx.notify();
+                },
+            );
+            return;
+        }
         let work = match (&d.mode, &d.pending) {
-            (Mode::Send { to: Some(_) }, Some(uid)) => Work::Send { to: To::Task(uid.clone()), text: String::new(), replace, confirmed },
+            (Mode::Send { to: Some(_) }, Some(p)) => Work::Send {
+                to: To::Task { uid: p.uid.clone(), pane: p.pane.clone(), generation: p.generation },
+                text: p.text.clone(),
+                replace,
+                confirmed,
+            },
             (Mode::Send { to: Some(target) }, None) => {
                 let to = match target {
                     Target::Session(id) => To::Session(id.clone()),
@@ -562,17 +645,23 @@ impl Workspace {
         };
         let socket = PathBuf::from(&self.socket);
         let rt = self.rt.clone();
+        let now = skiff_core::session::now_ms();
         let Some(d) = &mut self.task_dialog else { return };
         d.busy = true;
         d.error = None;
+        d.sent_at = now;
         let op = conn.is_some().then(|| d.op.get_or_insert_with(new_op).clone());
         self.bg(
             cx,
             move || match (conn, op) {
                 (Some(c), Some(op)) => match rt.block_on(data::task_run(&c, host_request(op, work))) {
                     Ok(report) => (report, true),
-                    // No answer: the result is not known. The op stays for a retry.
-                    Err(e) => (TaskReport { error: Some(host_line(&e)), ..Default::default() }, matches!(e, Error::Invalid { .. } | Error::NotFound { .. })),
+                    // No answer: the result is not known. The op stays, and
+                    // the next Send asks its state.
+                    Err(e) => {
+                        let known = !matches!(e, Error::TimedOut | Error::TransportLost);
+                        (TaskReport { error: Some(host_line(&e)), ..Default::default() }, known)
+                    }
                 },
                 _ => (run_local(&socket, work), true),
             },
@@ -583,37 +672,75 @@ impl Workspace {
         );
     }
 
+    /// The Host lost a send: a session that started in the draft's worktree
+    /// since the send is the one it made. `None`: no sign of it.
+    fn task_reconcile(&self) -> Option<String> {
+        let d = self.task_dialog.as_ref()?;
+        let Mode::New { worktree, .. } = &d.mode else { return None };
+        self.screens
+            .iter()
+            .map(|s| &s.info)
+            .filter(|s| s.started_at >= d.sent_at && s.cwd == *worktree)
+            .max_by_key(|s| s.started_at)
+            .map(|s| s.id.clone())
+    }
+
     /// A send or a start ended. What it made is kept: a session it started
     /// opens, a task row that waits is sent again by the next Send, and the
     /// draft stays while nothing went in.
-    fn task_done(&mut self, report: TaskReport, known: bool) {
+    fn task_done(&mut self, mut report: TaskReport, known: bool) {
         let Some(d) = &mut self.task_dialog else { return };
         d.busy = false;
+        d.uncertain = !known;
         if known {
             d.op = None;
+        }
+        if report.lost {
+            // The result is not known. The session list says what it made.
+            match self.task_reconcile() {
+                Some(id) => report = TaskReport { session: Some(id), error: Some(tr("gpui.taskLostFound").to_owned()), ..Default::default() },
+                None => report.error = Some(tr("gpui.taskLost").to_owned()),
+            }
         }
         let delivered = matches!(report.delivery, TaskDelivery::Sent | TaskDelivery::Blocked) && report.error.is_none();
         let started = report.session.clone();
         if let Some(id) = &started {
             self.task_show = Some(id.clone());
         }
-        let Some(d) = &mut self.task_dialog else { return };
+        let text = self.input_text(K_TEXT).trim().to_owned();
+        let Some(d) = &self.task_dialog else { return };
         let plain_start = matches!(d.mode, Mode::New { .. }) && started.is_some() && report.task.is_none() && report.error.is_none();
         if delivered || plain_start {
             self.close_task_dialog();
             self.task_show_new();
             return;
         }
+        // Where a waiting row goes now, as the dialog shows it.
+        let pane = started.clone().or_else(|| match &d.mode {
+            Mode::Send { to: Some(Target::Session(id)) } => Some(id.clone()),
+            Mode::Send { to: Some(Target::Skipper(key)) } => self.skipper_of(key).map(|i| self.screens[i].info.id.clone()),
+            _ => None,
+        });
+        let kept = d.pending.clone();
+        let generation = pane.as_deref().and_then(|p| self.screens.iter().find(|s| s.info.id == p)).and_then(|s| skiff_client::ledger::r#gen(&s.info));
+        let Some(d) = &mut self.task_dialog else { return };
         // A session that started: the rest of the draft goes to it.
         if let Some(id) = started {
             d.mode = Mode::Send { to: Some(Target::Session(id)) };
         }
-        if report.delivery == TaskDelivery::Pending {
-            d.pending = report.task.clone();
+        if report.changed {
+            // The waiting row moved or changed: nothing went, and Send asks again.
+            d.pending = None;
+        } else if report.delivery == TaskDelivery::Pending {
+            d.pending = match (report.task.clone(), kept) {
+                (Some(uid), Some(k)) if k.uid == uid => Some(k),
+                (Some(uid), _) => pane.map(|pane| Pending { uid, pane, generation, text }),
+                (None, k) => k,
+            };
         }
-        d.error = Some(match (&report.error, report.delivery) {
-            (Some(e), _) => e.clone(),
-            (None, _) => tr("gpui.taskNotDelivered").to_owned(),
+        d.error = Some(match &report.error {
+            Some(e) => e.clone(),
+            None => tr("gpui.taskNotDelivered").to_owned(),
         });
         self.task_show_new();
     }
@@ -885,8 +1012,9 @@ impl Workspace {
                     .child(enter),
             )
             .child(words);
-        let held = self.task_fault().map_or(0, |f| f.held.len());
-        let replace = (held > 0 && matches!(d.mode, Mode::Send { .. })).then(|| {
+        let shown = self.replace_shown();
+        let held = shown.as_ref().map_or(0, |s| s.held.len());
+        let replace = shown.map(|shown| {
             let pressed = crate::tree::rgba_of(t.text, 0.14);
             let words = if held == 1 { tr("gpui.taskReplace") } else { tr("gpui.taskReplaceAll") };
             crate::prompt::foot_button("task-replace", REPLACE, words, t, cx)
@@ -896,8 +1024,9 @@ impl Workspace {
                 .bg(t.btn_fill())
                 .hover(move |s| s.bg(pressed))
                 .text_color(rgb(t.danger))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.task_submit(true, cx);
+                // The click replaces what this frame showed, or nothing.
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.task_replace(shown.clone(), cx);
                     cx.notify();
                 }))
         });
@@ -906,5 +1035,26 @@ impl Workspace {
             Some(button) => div().flex_1().min_w_0().flex().items_center().child(button).into_any_element(),
             None => hint.into_any_element(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Shown, same_selection};
+
+    fn shown(target: &str, held: &[&str]) -> Shown {
+        Shown { target: target.into(), pending: None, held: held.iter().map(|s| s.to_string()).collect() }
+    }
+
+    /// Replace takes the tasks the button showed. A new task in their place,
+    /// one more task, another target or no held task refuse the click.
+    #[test]
+    fn replace_takes_only_the_selection_it_showed() {
+        let seen = shown("s:p1", &["a", "b"]);
+        assert!(same_selection(&seen, Some(&shown("s:p1", &["b", "a"]))));
+        assert!(!same_selection(&seen, Some(&shown("s:p1", &["a", "c"]))));
+        assert!(!same_selection(&seen, Some(&shown("s:p1", &["a", "b", "c"]))));
+        assert!(!same_selection(&seen, Some(&shown("s:p2", &["a", "b"]))));
+        assert!(!same_selection(&seen, None));
     }
 }

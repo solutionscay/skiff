@@ -129,13 +129,19 @@ pub(crate) fn say(line: &str) {
 
 /// The exit code: `send`'s for `send` and `add --send`, else 0.
 pub async fn run(socket: &Path, cmd: LedgerCmd, person: bool) -> Result<i32> {
+    run_adding(socket, cmd, person, &mut None).await
+}
+
+/// [`run`], and the uid of the row this call added, also when it fails
+/// after the insert. `None`: it added no row.
+pub(crate) async fn run_adding(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<String>) -> Result<i32> {
     let writes = !matches!(cmd, LedgerCmd::Ls { .. } | LedgerCmd::Show { .. } | LedgerCmd::Dir { .. } | LedgerCmd::Brief { .. } | LedgerCmd::Stale { .. });
     if writes {
         if let Some(low) = schema::low() {
             eprintln!("skiff: warning: {low}");
         }
     }
-    let code = commands::run_one(socket, cmd, person).await?;
+    let code = commands::run_one(socket, cmd, person, inserted).await?;
     if writes {
         for r in auto_close(&mut open()?)? {
             eprintln!("skiff: closed {} {}: every task in it is closed", r.kind, r.uid);

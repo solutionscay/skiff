@@ -22,8 +22,9 @@ pub enum To {
     /// A project or fleet Skipper, as `ledger handoff` names it: a project,
     /// `project:NAME` or `fleet:NAME`.
     Skipper(String),
-    /// A pending task, by uid, sent again to its pane.
-    Task(String),
+    /// A pending task, sent again only while it goes to `pane`, at `generation`,
+    /// with the text the caller shows.
+    Task { uid: String, pane: String, generation: Option<i64> },
 }
 
 /// The person's open tasks that hold the session `pane`, as `ledger add
@@ -55,7 +56,13 @@ pub fn send_args(to: &To, replace: bool, confirmed: &[String]) -> Vec<String> {
             .map(str::to_owned)
             .to_vec(),
         To::Skipper(scope) => ["ledger", "handoff", scope, "-"].map(str::to_owned).to_vec(),
-        To::Task(uid) => ["ledger", "send", uid, "--enter"].map(str::to_owned).to_vec(),
+        To::Task { uid, pane, generation } => {
+            let mut a: Vec<String> = ["ledger", "send", uid, "--enter", "--expect-pane", pane, "--expect-task", "-"].map(str::to_owned).to_vec();
+            if let Some(g) = generation {
+                a.push(format!("--expect-gen={g}"));
+            }
+            a
+        }
     };
     if replace && !matches!(to, To::Skipper(_)) {
         args.push("--replace".into());
@@ -69,20 +76,25 @@ pub fn send_args(to: &To, replace: bool, confirmed: &[String]) -> Vec<String> {
 
 /// Sends `task` to `to` with the CLI `cli` on the skiffd at `socket`.
 pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confirmed: &[String]) -> TaskReport {
-    if !matches!(to, To::Task(_)) && task.trim().is_empty() {
+    if task.trim().is_empty() {
         return refused("the task is empty");
     }
-    let bad = match to {
-        To::Session(v) | To::Skipper(v) | To::Task(v) => v.is_empty() || v.starts_with('-'),
+    // Replace closes only tasks the person saw: it names them, always.
+    if replace && confirmed.is_empty() {
+        return refused("replace names the tasks it closes. Nothing was stopped or sent");
+    }
+    let bad = |v: &str| v.is_empty() || v.starts_with('-');
+    let bad_target = match to {
+        To::Session(v) | To::Skipper(v) => bad(v),
+        To::Task { uid, pane, .. } => bad(uid) || bad(pane),
     };
-    if bad || confirmed.iter().any(|u| u.is_empty() || u.contains([',', '-', ' '])) {
+    if bad_target || confirmed.iter().any(|u| u.is_empty() || u.contains([',', '-', ' '])) {
         return refused("the target is not valid");
     }
-    let stdin = if matches!(to, To::Task(_)) { "" } else { task };
-    match run(cli, socket, &send_args(to, replace, confirmed), stdin) {
+    match run(cli, socket, &send_args(to, replace, confirmed), task) {
         Ok((code, out, err)) => {
             let mut r = report(code, &err, uid_of(&out));
-            if let To::Task(uid) = to {
+            if let To::Task { uid, .. } = to {
                 r.task.get_or_insert_with(|| uid.clone());
             }
             r
@@ -163,7 +175,7 @@ fn report(code: i32, err: &str, task: Option<String>) -> TaskReport {
         (_, None) => TaskDelivery::None,
     };
     let error = (!matches!(code, 0 | 8 | 11)).then(|| last_line(err).unwrap_or("the send failed").to_owned());
-    TaskReport { held: err.contains("the pane holds"), task, delivery, error, session: None }
+    TaskReport { held: err.contains("the pane holds"), changed: err.contains("changed since it was shown"), task, delivery, error, ..Default::default() }
 }
 
 fn last_line(err: &str) -> Option<&str> {
@@ -276,6 +288,20 @@ mod tests {
         assert!(r.held && r.delivery == TaskDelivery::None && r.error.is_some());
         assert_eq!(report(4, "skiff: a turn is open", Some("cc000001".into())).delivery, TaskDelivery::Pending);
         assert_eq!(report(11, "", Some("cc000001".into())).delivery, TaskDelivery::Blocked);
+    }
+
+    /// Replace never goes out without the tasks it closes, and Send again
+    /// names the pane, generation and text the caller shows.
+    #[test]
+    fn replace_needs_its_tasks_and_send_again_its_row() {
+        let r = send(Path::new("/nonexistent/skiff"), Path::new("/nonexistent/sock"), &To::Session("p1".into()), "x", true, &[]);
+        assert!(r.error.is_some() && r.delivery == TaskDelivery::None);
+        let args = send_args(&To::Task { uid: "aa000001".into(), pane: "p1".into(), generation: Some(3) }, false, &[]);
+        assert!(args.windows(2).any(|w| w == ["--expect-pane", "p1"]));
+        assert!(args.contains(&"--expect-gen=3".to_owned()));
+        assert!(args.windows(2).any(|w| w == ["--expect-task", "-"]));
+        let r = report(1, "skiff: task aa000001 changed since it was shown: it goes to p2", None);
+        assert!(r.changed);
     }
 
     /// A start whose agent never got ready still names its session, so the

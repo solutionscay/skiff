@@ -33,7 +33,7 @@ pub use requests::{
     project_list, project_rows, project_get, git_changes, git_diff, file_list,
     file_list_page, file_reveal, file_read, project_background, image_list, image_read,
     image_thumb, image_delete, image_pin, cache_use, disk_stores, session_log_days, skipper_rows, skipper_remove, skipper_add, ledger_rows, ledger_stamp, session_log,
-    schedule_list, cron_preview, schedule_call, task_run, TASK_DEADLINE, projects_stamp, ledger_result, skipper_settings,
+    schedule_list, cron_preview, schedule_call, task_run, task_status, TASK_DEADLINE, projects_stamp, ledger_result, skipper_settings,
     skipper_watch_log, skipper_file_read, skipper_file_write, skipper_file_reset, agent_config,
     project_inspect, project_init, folder_home, folder_list, program_list, resolve_programs, check_task, usage_read, folder_places,
     folder_create, project_add, project_edit, project_arrange, project_remove, worktree_add,
