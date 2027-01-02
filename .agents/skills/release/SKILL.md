@@ -11,6 +11,13 @@ Use the hybrid workflow for signing, notarization and publication. It accepts
 only prebuilt binaries at the current upstream main commit. Leave all signing
 credentials in GitHub. Classic uses its own release workflow.
 
+Check `scripts/local-release/run.py status` first. The operator or Skipper
+can run `scripts/local-release/run.py hold` on the Linux release account.
+The driver stops at the next checkpoint. Report the stop. Never clear a
+hold or restart a stopped build on your own. Wait for explicit instructions.
+`scripts/local-release/run.py resume` only clears the hold. Check completed
+steps before repeating any command.
+
 1. Identify the requested components. Ask if unclear. Raise only the patch
    unless the operator names a version. In `scripts/local-release/run.py`,
    `both` selects server and GPUI. In `scripts/release.sh`, `both` selects
@@ -35,13 +42,16 @@ credentials in GitHub. Classic uses its own release workflow.
    GPUI-only release, offer
    `scripts/local-release/run.py build gpui --skip-tests` to skip the full suite.
    Both commands build on Linux and the Mac mini, then verify the unsigned
-   packages. Stop on failure. Resume with the same command
-   after correcting the cause. Keep the printed commit, output path and
+   packages. The driver creates a short clone under `/tmp` and removes it
+   on exit. Stop on failure. After approval and correction, repeat the same
+   command. Keep the printed commit, output path and
    component selection. Use `verify COMPONENT` to recheck local files.
    For Classic alone, use the manual checks below.
 5. Preview `scripts/release.sh TARGET --tag --dry-run`. Check each version
    and range. Create local annotated tags with `scripts/release.sh TARGET --tag`.
-   Push only with authorization. Verify the exact public server installer
+   With authorization, use `scripts/local-release/run.py push main`, then
+   `scripts/local-release/run.py push refs/tags/COMPONENT-vX.Y.Z` for each
+   approved tag. Direct Git commands bypass the hold. Verify the exact public server installer
    before pushing a Classic tag.
 6. Write `server.md` or `gpui.md` in the printed artifact directory.
    Supply both for a joint build. Group changes by area under `## Changes`.

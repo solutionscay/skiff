@@ -65,6 +65,10 @@ if len(targets) > 1 and args.part not in (None, "major", "minor", "patch"):
 
 write = (args.prepare or args.tag) and not args.dry_run
 if write:
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, "scripts/local-release")
+    from run import checkpoint
+    checkpoint("tag" if args.tag else "prepare")
     head = git("rev-parse", "HEAD")
     require(git("branch", "--show-current") == "main", "Release from main.")
     require(not git("status", "--porcelain"), "Commit or stash changes first.")
@@ -143,10 +147,12 @@ if not write:
 
 if args.tag:
     for tag in tags:
+        checkpoint(f"tag {tag}")
         subprocess.run(["git", "tag", "-a", tag, "-m", tag, head], check=True)
 else:
     boundary = [sys.executable, "scripts/host-boundary/check.py"]
     subprocess.run(boundary, check=True)
+    checkpoint("version edits")
     for path, text in edits.items():
         Path(path).write_text(text)
     for lock in locks:

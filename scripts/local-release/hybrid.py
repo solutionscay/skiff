@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tarfile
 
-from run import ROOT, digest, git, packages, require, version
+from run import ROOT, checkpoint, digest, git, packages, require, version
 import mac_inputs
 
 SCRIPTS = ROOT / "scripts"
@@ -206,6 +206,7 @@ def upload(pin, folder, present, expected):
     require(present.items() <= expected.items(), "Unexpected or changed draft assets")
     for name in sorted(expected.keys() - present.keys()):
         require(digest(folder / name) == expected[name], "Upload digest changed")
+        checkpoint(f"upload {name}")
         url = f'https://uploads.github.com/{API}/{pin["id"]}/assets?name={name}'
         subprocess.run(["gh", "api", "--silent", "-X", "POST", url, "--input", folder / name,
                         "-H", "Content-Type: application/octet-stream"], check=True)

@@ -42,6 +42,32 @@ Classic update. These two files are not GPUI assets. The feed checks ignore them
 | `scripts/local-release/run.py` | Server and GPUI |
 | `scripts/release.sh` and the Release workflow | Tauri and GPUI. Use `all` to include the server. |
 
+## Hold or resume a release
+
+The operator or Skipper can set a hold from another pane on the Linux
+release host. Use the same account as the driver.
+
+```sh
+scripts/local-release/run.py hold
+scripts/local-release/run.py status
+```
+
+The file `~/.cache/skiff/local-release/HOLD` applies to all checkouts and
+components for that account. The driver checks it before each phase.
+A hold stops the command at the next checkpoint with a nonzero exit.
+The message names the phase and gives the resume command. Work already
+started can finish, including parallel builds and GitHub Actions runs.
+
+Use `scripts/release.sh TARGET --tag` and `scripts/local-release/run.py push`
+for release refs. Each tag and push has its own checkpoint. Direct Git
+commands bypass the hold.
+
+**An agent must never restart a stopped build on its own.** Report the
+stop and wait for explicit instructions. After approval, clear the hold
+with `scripts/local-release/run.py resume`. This only removes the file.
+Check which steps completed. Repeat the stopped command at the same commit
+with the same options when authorized.
+
 ## Set up the release hosts
 
 Use trusted release accounts. Keep keys outside the repository, output and logs.
@@ -191,13 +217,20 @@ uses an app scope from a Skiff pane. A failed test stops the release.
 
 The driver builds Linux and macOS packages in parallel. It prints the log
 path for each build beside the platform name. If either build fails, the
-driver waits for both to finish and reports each failure. Run the same
-command again to reuse completed packages.
+driver waits for both to finish and reports each failure. An authorized
+retry with the same command reuses completed packages.
 
-Linux uses the current checkout. The driver sends
-Git objects reachable from the pinned commit over SSH. It creates and reuses
+For `check` and `build`, including trials, the driver clones the pinned
+commit under `/tmp/skr-<id>/src` on Linux. Tests use the short parent
+directory as `TMPDIR` so Unix socket paths fit. Page tests use the desktop
+dependencies installed in the original checkout. The driver removes the
+temporary directory and its Cargo target on exit, including on a hold.
+Allow space in `/tmp` for the build.
+
+The driver sends Git objects reachable from the pinned commit over SSH.
+It creates and reuses
 `~/.cache/skiff/local-release/source` on the Mac. Reserve that path for the
-driver. It refuses unmarked or dirty checkouts. Both hosts retain Cargo
+driver. It refuses unmarked or dirty checkouts. The Mac retains its Cargo
 targets. Leave the checkout unchanged during a run.
 
 After both builds succeed, the driver checks package names, archive contents
@@ -224,8 +257,8 @@ with approval. Replace `X.Y.Z` with the selected version.
 
 ```sh
 scripts/release.sh gpui --tag
-git push origin main
-git push origin refs/tags/gpui-vX.Y.Z
+scripts/local-release/run.py push main
+scripts/local-release/run.py push refs/tags/gpui-vX.Y.Z
 scripts/local-release/run.py draft gpui
 ```
 
@@ -281,7 +314,8 @@ For Tauri alone, run `scripts/release.sh tauri --prepare`. Commit the reviewed
 changes. Run the [release checks](../.agents/skills/release/SKILL.md) on
 that commit. Then run `scripts/release.sh tauri --tag`.
 Confirm the exact pinned server installer is public before pushing the
-Tauri tag. An approved `tauri-vX.Y.Z` push starts `release.yml`. Legacy
+Tauri tag with `scripts/local-release/run.py push refs/tags/tauri-vX.Y.Z`.
+An approved `tauri-vX.Y.Z` push starts `release.yml`. Legacy
 `vX.Y.Z` tags still build combined Tauri and server drafts. Check signed
 updater packages, `latest.json`, `install.sh` and the aliases
 `Skiff_amd64.deb`, `Skiff_x86_64.rpm`, `Skiff_amd64.AppImage` and

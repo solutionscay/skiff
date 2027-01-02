@@ -2,7 +2,7 @@
 """Drive a pinned Linux and Mac release from Linux. See docs/release.md."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import ExitStack
+from contextlib import ExitStack, chdir, contextmanager
 import fcntl
 import hashlib
 import json
@@ -18,6 +18,8 @@ import tomllib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+CACHE = Path.home() / ".cache/skiff/local-release"
+HOLD = CACHE / "HOLD"
 PUBLISH_ENV = {}
 SSH_ENV = {key: os.environ[key] for key in ("PATH", "HOME", "USER", "SSH_AUTH_SOCK")
            if key in os.environ}
@@ -85,6 +87,36 @@ done
 def require(ok, reason):
     if not ok:
         raise SystemExit(reason)
+
+
+def held():
+    try:
+        HOLD.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def checkpoint(phase):
+    if not held():
+        return
+    raise SystemExit(f"Release held before {phase} ({HOLD}). "
+                     "After approval, run scripts/local-release/run.py resume "
+                     "and repeat the stopped command.")
+
+
+@contextmanager
+def short_checkout(sha, trial):
+    # Unix socket limits apply to the real path, including Cargo's test paths.
+    checkpoint("clone")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="skr-") as scratch:
+        source = Path(scratch) / "src"
+        subprocess.run(["git", "clone", "--quiet", "--no-checkout", ROOT, source], check=True)
+        with chdir(source):
+            ref = ["--detach"] if trial else ["-B", "main"]
+            subprocess.run(["git", "checkout", "--quiet", *ref, sha], check=True)
+            pinned(sha)
+            yield Path(scratch)
 
 
 def mac_ssh(command):
@@ -184,12 +216,17 @@ def record_skipped_tests(state, sha):
         record.write(sha)
 
 
-def release_tests(state, sha):
+def release_tests(state, sha, scratch):
+    checkpoint("tests")
+    if not (state / "pages").exists():
+        dependencies = ROOT / "apps/desktop/node_modules"
+        require(dependencies.is_dir(), "Install desktop dependencies in apps/desktop")
+        Path("apps/desktop/node_modules").symlink_to(dependencies, target_is_directory=True)
     scope = []
     if "skiff-sessions.slice" in Path("/proc/self/cgroup").read_text():
         scope = ["systemd-run", "--user", "--scope", "--slice=app.slice", "--collect"]
     commands = [
-        ("workspace", [[sys.executable, HERE / "workspace.py"]]),
+        ("workspace", [[sys.executable, "scripts/local-release/workspace.py"]]),
         # The Classic type check, then the page tests.
         ("pages", [["npx", "tsc", "--noEmit", "-p", "."], [*pnpm_command(), "test"]]),
         ("boundary", [[sys.executable, "scripts/host-boundary/check.py"],
@@ -204,9 +241,10 @@ def release_tests(state, sha):
             return
         pinned(sha)
         for command in phase:
+            checkpoint(f"{name} tests")
             subprocess.run([*scope, "env", "-u", "SKIFF_SOCKET", "-u", "SKIFF_SESSION",
-                            "-u", "SKIFF_SHELL", "-u", "XDG_RUNTIME_DIR", *command],
-                           cwd="apps/desktop" if name == "pages" else ROOT, check=True)
+                            "-u", "SKIFF_SHELL", "-u", "XDG_RUNTIME_DIR", f"TMPDIR={scratch}", *command],
+                           cwd="apps/desktop" if name == "pages" else ".", check=True)
         pinned(sha)
         with marker.open("x") as record:
             record.write(sha)
@@ -227,8 +265,9 @@ def platform_build(platform, component, state, sha, build, log=None):
         with tempfile.TemporaryDirectory(dir=state) as scratch:
             stage = Path(scratch) / platform
             stage.mkdir()
+            checkpoint(f"{platform} build")
             if platform == "linux":
-                subprocess.run(["bash", HERE / "linux.sh", "build", component, stage, sha],
+                subprocess.run(["bash", "scripts/local-release/linux.sh", "build", component, stage, sha],
                                stdout=log, stderr=log, check=True)
             else:
                 mac_build(component, stage, sha, names, log)
@@ -273,6 +312,7 @@ def build_platforms(platforms, component, state, sha):
 
 
 def verify(component, out, sha, hashes):
+    checkpoint("package verification")
     # Restore missing exports from the pinned platform caches.
     for platform in ("linux", "macos"):
         for name in packages(component, platform):
@@ -290,14 +330,17 @@ def verify(component, out, sha, hashes):
 
 def platform_checks(component, out, sha, platforms):
     if "linux" in platforms:
-        subprocess.run(["bash", HERE / "linux.sh", "check", component, out, sha], check=True)
+        checkpoint("linux check")
+        subprocess.run(["bash", "scripts/local-release/linux.sh", "check", component, out, sha], check=True)
     if "macos" in platforms:
+        checkpoint("macos check")
         command = shlex.join(["bash", "-c", MAC_CHECK, "release", component, sha])
         with (HERE / "macos.sh").open("rb") as script:
             subprocess.run(mac_ssh(command), stdin=script, env=SSH_ENV, check=True)
 
 
 def prerequisites(component, out, sha, platforms):
+    checkpoint("prerequisites")
     for tool in ("cargo", "sqlite3", "node", "npx"):
         require(shutil.which(tool), f"Missing {tool}")
     node = subprocess.check_output(["node", "-p", "process.versions.node"], text=True)
@@ -311,25 +354,56 @@ def prerequisites(component, out, sha, platforms):
 
 def publisher(action, component, out, sha):
     pinned(sha)
+    checkpoint(action)
     subprocess.run([sys.executable, HERE / "publish.py", action, component, out, sha],
                    env={**os.environ, **PUBLISH_ENV}, check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("check", "build", "verify", "draft", "publish"))
-    parser.add_argument("component", choices=("server", "gpui", "both"))
-    parser.add_argument("--trial", choices=("linux", "macos"),
-                        help="check or build unsigned packages on one platform")
-    parser.add_argument("--skip-tests", action="store_true",
-                        help="skip the release test suite for build gpui only")
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("hold", "resume", "status"):
+        commands.add_parser(name)
+    commands.add_parser("push").add_argument("ref", help="main or refs/tags/COMPONENT-vX.Y.Z")
+    for name in ("check", "build", "verify", "draft", "publish"):
+        command = commands.add_parser(name)
+        command.add_argument("component", choices=("server", "gpui", "both"))
+        if name in ("check", "build"):
+            command.add_argument("--trial", choices=("linux", "macos"),
+                                 help="check or build unsigned packages on one platform")
+        if name == "build":
+            command.add_argument("--skip-tests", action="store_true",
+                                 help="skip the release test suite for build gpui only")
+    parser.set_defaults(skip_tests=False, trial=None)
     args = parser.parse_args()
-    component, action = args.component, args.action
+    action = args.action
+    if action in ("hold", "resume", "status"):
+        if action == "hold":
+            CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if not held():
+                HOLD.touch(mode=0o600, exist_ok=False)
+        elif action == "resume":
+            HOLD.unlink(missing_ok=True)
+        print(f"Release hold {'set' if held() else 'clear'} ({HOLD})")
+        return
+    checkpoint(action)
+    os.chdir(ROOT)
+    if action == "push":
+        ref = args.ref
+        require(git("branch", "--show-current") == "main", "Release from main")
+        sha = git("rev-parse", "HEAD")
+        pinned(sha)
+        if ref != "main":
+            require(re.fullmatch(r"refs/tags/(server|gpui|tauri)-v\d+\.\d+\.\d+", ref),
+                    "Expected main or a release tag ref")
+            require(git("cat-file", "-t", ref) == "tag" and git("rev-parse", ref + "^{}") == sha,
+                    "Expected an annotated tag at HEAD")
+        checkpoint(f"push {ref}")
+        subprocess.run(["git", "push", "--no-follow-tags", "origin", ref], check=True)
+        return
+    component = args.component
     if args.skip_tests and (component != "gpui" or action != "build" or args.trial):
         parser.error("--skip-tests is only available for build gpui without --trial")
-    if args.trial and action not in ("check", "build"):
-        parser.error("--trial is only available for check and build")
-    os.chdir(ROOT)
     require(sys.platform == "linux", "Run on Linux")
     require(not os.environ.get("CARGO_TARGET_DIR"), "Use the default Cargo targets")
     os.environ.pop("SKIFF_TEST_DAEMON", None)
@@ -347,8 +421,19 @@ def main():
     require(re.fullmatch("[0-9a-f]{40}", sha), "Expected a full commit ID")
     pinned(sha)
     require(git("rev-parse", "--is-shallow-repository") == "false", "Fetch full history")
+    if not args.trial:
+        require(git("branch", "--show-current") == "main", "Release from main")
+    if action in ("check", "build"):
+        with short_checkout(sha, args.trial) as scratch:
+            run(args, sha, scratch)
+    else:
+        run(args, sha, None)
+
+
+def run(args, sha, scratch):
+    action, component = args.action, args.component
     if args.trial:
-        trials = Path.home() / ".cache/skiff/local-release/trials" / sha
+        trials = CACHE / "trials" / sha
         platform_checks(component, trials / args.trial, sha, (args.trial,))
         if action == "build":
             trials.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -356,8 +441,7 @@ def main():
             platform_build(args.trial, component, trial, sha, True)
             print(f"Unsigned trial {sha}  {trial / args.trial}", flush=True)
         return
-    require(git("branch", "--show-current") == "main", "Release from main")
-    root = Path.home() / ".cache/skiff/local-release" / sha
+    root = CACHE / sha
     state = root / component
     out = state / "artifacts"
     print(f"{sha}  {out}", flush=True)
@@ -377,10 +461,11 @@ def main():
                 if component == "gpui":
                     # A normal retry must not inherit a previous test exemption.
                     (state / "skipped-tests").unlink(missing_ok=True)
-                release_tests(root, sha)
+                release_tests(root, sha, scratch)
             out.mkdir(exist_ok=True)
         require(out.is_dir() and not out.is_symlink(), f"Missing artifact directory: {out}")
         if action == "build":
+            checkpoint("platform builds")
             hashes = build_platforms(platforms, component, state, sha)
             if args.skip_tests:
                 record_skipped_tests(state, sha)

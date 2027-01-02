@@ -11,7 +11,7 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True
-from run import ROOT, digest, git, packages, pinned, require
+from run import ROOT, checkpoint, digest, git, packages, pinned, require
 from hybrid import (ACTIONS, API, WORKFLOW, api, check_ref, configure, fingerprint,
                     inputs, lookup, outputs, receipt, release, server, title, upload,
                     validate_pin, validate_release, verify_inputs)
@@ -55,11 +55,13 @@ def dispatch(stage, component, request):
     run = find()
     if run and run["status"] == "completed" and run["conclusion"] != "success":
         # Preserve the signed artifact when only staging failed.
+        checkpoint(f"{stage} retry for {component}")
         api(f'{ACTIONS}/runs/{run["id"]}/rerun-failed-jobs', "POST")
         attempt = run["run_attempt"] + 1
     else:
         attempt = 1
     if not run:
+        checkpoint(f"{stage} dispatch for {component}")
         api(path + "/dispatches", "POST", ref="main", inputs={
             "component": component, "stage": stage, "ticket": fingerprint(request),
             "request": json.dumps(request, separators=(",", ":"))})
@@ -73,6 +75,7 @@ def dispatch(stage, component, request):
     deadline = time.monotonic() + 90 * 60
     while run["status"] != "completed" or run["run_attempt"] < attempt:
         require(time.monotonic() < deadline, "Workflow still pending. Repeat this command to resume.")
+        checkpoint(f"{stage} workflow wait for {component}")
         time.sleep(10)
         run = api(f'{ACTIONS}/runs/{run["id"]}')
     require(run["head_sha"] == sha and run["display_title"] == label and
@@ -103,6 +106,7 @@ def prepare(stage, component, sha, out, raw, notes):
         pin = saved
     else:
         require(stage == "draft" and not item, "Expected a new draft or its original local record")
+        checkpoint(f"draft creation for {component}")
         item = api(API, "POST", tag_name=tag, name=tag, target_commitish=sha, body=notes,
                    draft=True, prerelease=True, make_latest="false")
         pin["id"] = item["id"]
@@ -157,6 +161,7 @@ def main():
     parser.add_argument("sha")
     args = parser.parse_args()
     action, component, out, sha = args.action, args.component, args.out, args.sha
+    checkpoint(action)
     os.chdir(ROOT)
     os.umask(0o077)
     os.environ.update(GIT_OPTIONAL_LOCKS="0", GH_HOST="github.com")
@@ -190,6 +195,7 @@ def main():
         plans = []
         for name, folder, raw in jobs:
             pinned(sha)
+            checkpoint(f"{action} preparation for {name}")
             pin = prepare(action, name, sha, out, raw, notes[name])
             if action == "publish":
                 # Check both approvals before publishing the server in a joint release.
@@ -197,6 +203,7 @@ def main():
             plans.append((pin, folder))
         for pin, folder in plans:
             pinned(sha)
+            checkpoint(f"{action} for {pin['component']}")
             submit(action, pin, folder, out.parent)
 
 
