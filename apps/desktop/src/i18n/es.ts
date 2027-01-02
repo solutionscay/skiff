@@ -217,6 +217,7 @@ export const es = {
   "installCli.body": "Pone el comando skiff en tu PATH para que las shells y los agentes puedan manejar Skiff. macOS puede pedir tu contraseña.",
   "installCli.classic": "Sustituir el enlace de Skiff Classic en {path} por un enlace al comando de Skiff GPUI.",
   "installCli.broken": "Sustituir el enlace roto en {path} por un enlace al comando de Skiff GPUI.",
+  "installCli.backup": "Skiff conservó la entrada original en {path}.",
   "installCli.action": "Instalar",
   "installCli.done": "El comando skiff está en {path}. Abre una shell nueva para usarlo.",
 

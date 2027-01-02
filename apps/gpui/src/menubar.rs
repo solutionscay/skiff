@@ -8,6 +8,8 @@
 //! outside close it. The row or the terminal that had the keys has them again.
 use crate::i18n;
 mod cli_install;
+#[cfg(target_os = "macos")]
+pub(crate) use cli_install::run_cli_helper;
 pub(crate) use cli_install::Replacement;
 mod help;
 mod latency;

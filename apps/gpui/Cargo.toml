@@ -21,6 +21,8 @@ image = { version = "0.25", default-features = false }
 libc = "0.2"
 # Reads skiffd's session state log read-only, for the Recorder. The version skiff-client has.
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
+rustix = { version = "1", features = ["fs"] }
+tempfile = "3.27"
 serde_json = "1"
 skiff-client = { path = "../../crates/skiff-client" }
 skiff-core = { path = "../../crates/skiff-core" }
@@ -38,9 +40,7 @@ x11rb = "0.13"
 url = "2"
 base64 = "0.22"
 ring = "0.17"
-rustix = { version = "1", features = ["fs"] }
 semver = "1"
-tempfile = "3.27"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 
 [patch.crates-io]
