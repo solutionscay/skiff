@@ -1113,7 +1113,10 @@ impl Workspace {
         let s = &screen.info;
         let id = s.id.clone();
         let key = format!("session:{id}");
-        let current = self.current.as_ref() == Some(&key) && !self.rows.borrow().contains(&key);
+        // A second row of one pane, as a Skipper's pane in a group: the row
+        // above keeps the highlight, and this row needs its own element id.
+        let again = self.rows.borrow().contains(&key);
+        let current = self.current.as_ref() == Some(&key) && !again;
         self.note_row(&key);
         let ringed = current && self.ringed(&key);
         let on_screen = self.on_screen(&id);
@@ -1135,8 +1138,9 @@ impl Workspace {
         );
         let (label, pencil) = self.row_draft(Some(s), label);
         let mut row = div()
-            .id(SharedString::from(format!("session:{id}")))
-            .map(|d| self.row_a11y(d, &format!("session:{id}"), label, None))
+            // Two rows with one id share one press: the first row clears it.
+            .id(SharedString::from(if again { format!("{key}:again") } else { key.clone() }))
+            .map(|d| self.row_a11y(d, &key, label, None))
             .map(|d| self.session_drag(d, s, true))
             .map(|d| self.session_target(d, crate::drag::Target::Session(id.clone()), cx))
             .h(px(ROW))
