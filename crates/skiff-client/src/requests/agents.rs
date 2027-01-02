@@ -3,6 +3,10 @@ use anyhow::{bail, Result};
 use skiff_core::{project::AgentInfo, protocol::{Request, Response}};
 
 impl Client {
+    pub async fn check_task(&self, token: String, name: Option<String>) -> Result<()> {
+        self.expect_ok(Request::CheckTask { token, name }).await
+    }
+
     /// Executables on skiffd's PATH. Call only on protocol 29 or later.
     pub async fn resolve_programs(&self, names: Vec<String>) -> Result<std::collections::BTreeMap<String, Option<String>>> {
         match self.request(Request::ResolvePrograms { names }).await? {

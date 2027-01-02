@@ -29,6 +29,10 @@ pub(super) async fn answer_slow(pool: Arc<SessionPool>, request: Request) -> Res
             Ok(agents) => Response::Agents { agents },
             Err(e) => error(e),
         },
+        Request::CheckTask { token, name } => match blocking(move || pool.check_task(token, name)).await {
+            Ok(()) => Response::Ok,
+            Err(e) => error(e),
+        },
         Request::ListAgentSessions { command, cwd } => {
             match blocking(move || {
                 let _change = pool.change()?;

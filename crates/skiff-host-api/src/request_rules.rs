@@ -48,6 +48,7 @@ impl Request {
             Self::AgentConfig | Self::AgentEdit { .. } => Some(Capability::agent_config()),
             Self::ResolvePrograms { .. } => Some(Capability::program_paths()),
             Self::ProgramList { .. } => Some(Capability::agent_programs()),
+            Self::CheckTask { .. } => Some(Capability::task_check()),
             Self::UsageRead { .. } => Some(Capability::agent_usage()),
             Self::ProjectInspect { .. }
             | Self::ProjectInit { .. }

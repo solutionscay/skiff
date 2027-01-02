@@ -230,6 +230,9 @@ impl Capability {
     pub fn agent_usage() -> Self {
         Self::new(AGENT_USAGE, 1)
     }
+    pub fn task_check() -> Self {
+        Self::new("task_check", 1)
+    }
     /// Put a file dropped or pasted on a pane into the Host's image cache, so
     /// the pane can type its Host path. Data plane; grants no read, no other
     /// write and no path outside the cache.

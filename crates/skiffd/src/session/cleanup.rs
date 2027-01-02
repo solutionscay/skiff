@@ -90,7 +90,7 @@ impl Pending {
         }
     }
 
-    fn signal(&mut self, signal: i32) {
+    pub(super) fn signal(&mut self, signal: i32) {
         self.refresh();
         // A member still in the group pins the group ID against reuse.
         if self.members.iter().any(|(&pid, birth)| {

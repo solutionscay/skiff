@@ -281,6 +281,12 @@ fn gpui_message(key: &str) -> Option<&'static str> {
         "gpui.showLess" => local("Show less", "Mostrar menos", "收起"),
         "gpui.showTask" => local("Show all", "Mostrar todo", "全部显示"),
         "gpui.stopAfter" => local("Stop after", "Detener tras", "运行上限"),
+        "gpui.taskCheckWarning" => local("Saved. Startup warning — {error}", "Guardado. Aviso de inicio — {error}", "已保存。启动警告 — {error}"),
+        "gpui.taskCheckNote" => local(
+            "Saving starts the command for up to two seconds without sending a prompt. Some agents charge for startup.",
+            "Al guardar, el comando se ejecuta hasta dos segundos sin enviar una solicitud. Algunos agentes cobran por el inicio.",
+            "保存时会运行命令最多两秒，不发送提示。部分智能体会收取启动费用。",
+        ),
         "gpui.taskInstructions" => local("Task instructions", "Instrucciones de la tarea", "任务说明"),
         "gpui.today" => local("Today {time}", "Hoy {time}", "今天 {time}"),
         "gpui.untilGoal" => local("Until goal", "Hasta el objetivo", "直到达标"),
