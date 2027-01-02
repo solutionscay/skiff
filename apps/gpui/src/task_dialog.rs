@@ -26,8 +26,7 @@ use crate::{
 
 /// Send task… and New session in project… are on. Off: no menu item,
 /// palette command, key or F1 row opens them, and their two keys are free.
-/// The code stays for the release that turns them on.
-pub const ENABLED: bool = false;
+pub const ENABLED: bool = true;
 
 /// The keymap actions that open the two dialogs.
 pub const ACTIONS: [&str; 2] = ["send-task", "new-session-in-project"];

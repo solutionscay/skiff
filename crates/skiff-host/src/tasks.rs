@@ -15,9 +15,9 @@ use skiff_host_api::{Error, Request, Response, TaskOp, TaskReport, TaskTo};
 
 use super::{known_worktree, Reach};
 
-/// This service offers `task_send@1`. Off until the apps' Send task and
-/// New session dialogs ship: the contract can still change.
-pub(super) const OFFERED: bool = false;
+/// This service offers `task_send@1`, for the apps' Send task and New
+/// session dialogs.
+pub(super) const OFFERED: bool = true;
 
 /// How long a finished operation stays readable.
 const KEEP: Duration = Duration::from_secs(30 * 60);
