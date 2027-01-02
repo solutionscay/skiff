@@ -39,6 +39,7 @@ export interface Schedule {
   /** The prompt's size in bytes. Null: no prompt. */
   prompt: number | null;
   paused_at: string | null;
+  stop_reason?: string | null;
   /** The next run in the Host's local time, `Nov 11 01:30`. Null while paused. */
   next: string | null;
   /** The next run in UTC, for the app's time zone. Absent from an older Host. */

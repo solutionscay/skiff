@@ -1731,6 +1731,7 @@ export const en = {
   "schedules.thenNext": "next {at}",
   "schedules.stateFailed": "Failed",
   "schedules.stateRunning": "Running",
+  "schedules.stateCompleted": "Completed",
   "schedules.statePaused": "Paused",
   "schedules.now": "Now",
   "schedules.range": "{start} to {end}",

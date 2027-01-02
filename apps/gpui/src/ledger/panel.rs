@@ -794,7 +794,7 @@ impl Workspace {
         } else if s.open {
             (i18n::tr("schedules.stateRunning").to_owned(), t.working, "working")
         } else if matches!(s.schedule.stop_reason.as_deref(), Some("goal" | "limit")) {
-            (i18n::local("Completed", "Finalizadas", "已完成").to_owned(), t.text_3, "ok")
+            (i18n::tr("gpui.completed").to_owned(), t.text_3, "ok")
         } else if matches!(s.schedule.stop_reason.as_deref(), Some("failures" | "error")) {
             (i18n::tr("schedules.stateFailed").to_owned(), t.error_text, "failed")
         } else if s.schedule.paused_at.is_some() {

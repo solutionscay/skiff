@@ -1675,6 +1675,7 @@ export const es = {
   "schedules.thenNext": "próxima {at}",
   "schedules.stateFailed": "Fallido",
   "schedules.stateRunning": "En curso",
+  "schedules.stateCompleted": "Finalizada",
   "schedules.statePaused": "En pausa",
   "schedules.now": "Ahora",
   "schedules.range": "{start} a {end}",

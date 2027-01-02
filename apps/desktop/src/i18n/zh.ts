@@ -1601,6 +1601,7 @@ export const zh = {
   "schedules.thenNext": "下次运行：{at}",
   "schedules.stateFailed": "失败",
   "schedules.stateRunning": "运行中",
+  "schedules.stateCompleted": "已完成",
   "schedules.statePaused": "已暂停",
   "schedules.now": "现在",
   "schedules.range": "{start} 至 {end}",
