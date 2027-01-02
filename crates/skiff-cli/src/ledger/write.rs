@@ -375,6 +375,44 @@ pub struct SendOpts {
     pub text: Vec<String>,
     pub enter: bool,
     pub shell: bool,
+    /// The exact session the caller saw, by id and generation: the send
+    /// goes to it, read on the connection that sends, or nowhere.
+    pub expect: Option<(String, i64)>,
+}
+
+/// A failed check, including conflicts discovered after input reached the pane.
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub reason: &'static str,
+    pub line: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.line)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+pub(super) fn refused(reason: &'static str, line: String) -> anyhow::Error {
+    anyhow::Error::new(Refusal { reason, line })
+}
+
+/// The live session `id`, exactly, with the generation `gen`: a restore
+/// reuses the id with a new start. Anything else refuses before an action.
+/// No name or prefix lookup.
+pub(super) fn live_session<'a>(all: &'a [SessionInfo], id: &str, generation: Option<i64>) -> Result<&'a SessionInfo> {
+    let live = all.iter().find(|s| s.id == id && s.state != skiff_core::session::SessionState::Done);
+    match live {
+        Some(s) if generation.is_some() && gen(s) == generation => Ok(s),
+        Some(s) => Err(refused("changed", format!(
+            "session {id} restarted since the task was shown (generation {}, not {}). Nothing was stopped or sent",
+            gen(s).map_or_else(|| "?".to_owned(), |g| g.to_string()),
+            generation.map_or_else(|| "?".to_owned(), |g| g.to_string())
+        ))),
+        None => Err(refused("changed", format!("session {id} is gone. Nothing was stopped or sent"))),
+    }
 }
 
 /// Why `row`, whose pane is `s` now, cannot be sent: only a pending task,
@@ -454,10 +492,10 @@ pub(super) fn check_free(held: &[Row], replace: bool) -> Result<()> {
         .map(|r| format!("task {}{} ({})", r.uid, r.title.as_deref().map(|t| format!(" \"{t}\"")).unwrap_or_default(), r.state))
         .collect();
     let first = &held[0].uid;
-    bail!(
+    Err(refused("held", format!(
         "the pane holds {}. Set it done first (skiff ledger update {first} --outcome O), or pass --replace to close it as interrupted. Nothing was sent",
         named.join(", ")
-    )
+    )))
 }
 
 /// Closes the tasks `held` as replaced or interrupted (`verb`), in one
@@ -472,7 +510,7 @@ pub(super) fn replace(db: &mut Connection, held: &[Row], verb: &str) -> Result<(
             params![r.id, INTERRUPTED_OUTCOME],
         )?;
         if n == 1 {
-            println!("{verb} task {}: done, interrupted", r.uid);
+            super::say(&format!("{verb} task {}: done, interrupted", r.uid));
         }
     }
     tx.commit()?;
@@ -511,6 +549,66 @@ pub(super) fn state_after(code: i32) -> Option<&'static str> {
     }
 }
 
+// Compare nullable fields with IS. Use the same snapshot for delivery and repair.
+const SAME_SEND: &str = "id = ?1 AND uid = ?2 AND state = ?3 AND pane_id IS ?4 AND pane_gen IS ?5 AND task = ?6";
+
+fn changed(row: &Row) -> anyhow::Error {
+    refused("changed", format!("task {} changed. Check the task and its pane", row.uid))
+}
+
+pub(super) fn check_send(db: &Connection, row: &Row) -> Result<()> {
+    let same: bool = db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM tasks WHERE {SAME_SEND})"),
+        params![row.id, row.uid, row.state, row.pane_id, row.pane_gen, row.task],
+        |r| r.get(0),
+    )?;
+    if !same {
+        return Err(changed(row));
+    }
+    Ok(())
+}
+
+fn record_state(db: &Connection, row: &Row, state: &str, generation: Option<i64>) -> Result<()> {
+    let count = db.execute(
+        &format!("UPDATE tasks SET state = ?7, pane_gen = ?8, updated_at = {NOW} WHERE {SAME_SEND}"),
+        params![row.id, row.uid, row.state, row.pane_id, row.pane_gen, row.task, state, generation],
+    )?;
+    if count == 0 {
+        return Err(changed(row));
+    }
+    Ok(())
+}
+
+/// What the last send attempt of a pending or blocked `row` says before
+/// it is sent again. A confirmed delivery (the state write after it
+/// failed): the row is set sent, and `true`, nothing to send. An attempt
+/// that did not finish, or is uncertain: the text may be in the pane, so
+/// it refuses. Else `false`.
+pub(super) fn settle_last_send(db: &Connection, row: &Row) -> Result<bool> {
+    if !matches!(row.state.as_str(), "pending" | "blocked") {
+        return Ok(false);
+    }
+    let attempts = delivery::of(db, &row.uid)?;
+    let Some(last) = attempts.iter().rev().find(|a| a.kind == "send") else { return Ok(false) };
+    match last.evidence.as_deref() {
+        Some(w) if delivery::delivered(w) => {
+            if row.pane_id.as_deref() != Some(last.session.as_str()) || row.pane_gen.is_none()
+                || row.pane_gen != last.session_gen || delivery::identity(&message(row)).1 != last.sha256
+            {
+                return Err(changed(row));
+            }
+            record_state(db, row, "sent", row.pane_gen)?;
+            super::say(&format!("task {} was delivered already (delivery {}): it is sent now. Nothing was sent", row.uid, last.id));
+            Ok(true)
+        }
+        None | Some(delivery::UNCERTAIN) => bail!(
+            "the last send of task {} (delivery {}) did not finish: its text may be in the pane. Check the pane. If the task went in, set it sent with skiff ledger update {} --state sent. Nothing was sent",
+            row.uid, last.id, row.uid
+        ),
+        Some(_) => Ok(false),
+    }
+}
+
 /// Sends the task `row` to its pane with `send`'s checks, then
 /// records the outcome. Returns `send`'s exit code.
 pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendOpts) -> Result<i32> {
@@ -519,7 +617,11 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     }
     let c = crate::connect(socket).await?;
     let all = c.list_sessions().await?;
-    let s = row.pane_id.as_deref().and_then(|p| resolve::session(&all, p).ok());
+    let s = match &o.expect {
+        // The session the caller saw, on this connection, which sends.
+        Some((id, g)) => Some(live_session(&all, id, Some(*g))?),
+        None => row.pane_id.as_deref().and_then(|p| resolve::session(&all, p).ok()),
+    };
     let last_undelivered = delivery::of(db, &row.uid)?.last().is_some_and(|a| a.evidence.as_deref().is_some_and(delivery::undelivered));
     if let Some(why) = unsendable(row, s, last_undelivered) {
         bail!(why);
@@ -539,7 +641,17 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
             bail!("the scheduled session restarted. Nothing was sent");
         }
     }
-    let attempt = delivery::start(db, &row.uid, "send", &s.id, gen(s), &text)?;
+    // Only callers with an exact target bind delivery to the original row.
+    let guarded = o.expect.is_some();
+    let attempt = if guarded {
+        let tx = db.unchecked_transaction()?;
+        let attempt = delivery::start(&tx, &row.uid, "send", &s.id, gen(s), &text)?;
+        check_send(&tx, row)?;
+        tx.commit()?;
+        attempt
+    } else {
+        delivery::start(db, &row.uid, "send", &s.id, gen(s), &text)?
+    };
     // The text is read already: `-` here is the text itself, not stdin.
     let sent = sessions::send_to_outcome(&c, s, sessions::Send { text: std::slice::from_ref(&text), enter: o.enter, raw: false, shell: o.shell, stdin: false }).await;
     let sent = match sent {
@@ -552,7 +664,34 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     };
     let code = sent.code;
     let e = delivery::Evidence::of_outcome(&sent, o.enter && sessions::is_agent(s));
-    delivery::end(db, attempt, e)?;
+    // Preserve delivery evidence even if another writer changed the task in flight.
+    let tx = db.unchecked_transaction()?;
+    delivery::end(&tx, attempt, e)?;
+    let result = match (guarded, state_after(code)) {
+        (true, Some(st)) => record_state(&tx, row, st, gen(s)),
+        (true, None) => check_send(&tx, row),
+        (false, Some(st)) => {
+            // Plain sends and scheduled steps only require the state they read.
+            tx.execute(
+                &format!("UPDATE tasks SET state = ?2, pane_gen = ?3, updated_at = {NOW} WHERE id = ?1 AND state = ?4"),
+                params![row.id, st, gen(s), row.state],
+            )?;
+            Ok(())
+        }
+        (false, None) => Ok(()),
+    };
+    tx.commit()?;
+    if let Err(err) = result {
+        if super::refusal_reason(&err) == Some("changed") {
+            if delivery::delivered(e.word()) {
+                return Err(refused("changed_after_delivery", format!("Task {} was delivered. The ledger row changed during delivery.", row.uid)));
+            }
+            if state_after(code) == Some("blocked") {
+                return Err(refused("changed_after_input", format!("Task {} changed during delivery. Check the pane for unconfirmed input.", row.uid)));
+            }
+        }
+        return Err(err);
+    }
     let (bytes, sha) = delivery::identity(&text);
     let held = match sent.exact {
         Some(true) => ", box: exact",
@@ -562,11 +701,6 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     super::say(&format!("delivery {attempt}: {bytes} bytes, sha256 {}, {}{held}", &sha[..12], e.word()));
     match state_after(code) {
         Some(st) => {
-            // Only from the state read: a send that raced this one keeps its own.
-            db.execute(
-                &format!("UPDATE tasks SET state = ?2, pane_gen = ?3, updated_at = {NOW} WHERE id = ?1 AND state = ?4"),
-                params![row.id, st, gen(s), row.state],
-            )?;
             if let Some(step) = sent.unconfirmed {
                 eprintln!("skiff: task {} is blocked: {}. Its pane needs the person. Send it again with skiff ledger send {} --enter", row.uid, step.cause(), row.uid);
                 tell_blocked(db, row, s, step);

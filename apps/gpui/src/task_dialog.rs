@@ -92,10 +92,11 @@ pub enum Mode {
 
 pub struct Dialog {
     pub mode: Mode,
-    /// The last send's error. It shows until the next edit; it never turns
-    /// Send off. What turns Send off is read from the live state each frame.
+    /// The last send's error.
     error: Option<String>,
     busy: bool,
+    /// Input reached the pane but the row changed. Only closing clears this draft.
+    locked: bool,
     /// A picker's list closed: its trigger takes the keys back.
     pub refocus: Option<&'static str>,
     /// A task row the last send made, not delivered: Send sends it again.
@@ -239,7 +240,7 @@ fn host_request(op: String, work: Work) -> Request {
         Work::Send { to, text, replace, confirmed } => Request::TaskSend {
             op,
             to: match to {
-                To::Session(session) => TaskTo::Session { session },
+                To::Session { id, generation } => TaskTo::Session { session: id, generation },
                 To::Skipper(scope) => TaskTo::Skipper { scope },
                 To::Task { uid, pane, generation } => TaskTo::Task { uid, pane, generation },
             },
@@ -304,7 +305,7 @@ impl Workspace {
             self.input_set(key, "", false);
         }
         self.input_set(K_TEXT, "", true);
-        self.task_dialog = Some(Dialog { mode, error: None, busy: false, refocus: None, pending: None, op: None, uncertain: false, lost_new: None });
+        self.task_dialog = Some(Dialog { mode, error: None, busy: false, locked: false, refocus: None, pending: None, op: None, uncertain: false, lost_new: None });
         // The task types come with the schedules' read.
         self.load_schedules(cx);
         self.input_focus = Some(K_TEXT.to_owned());
@@ -373,11 +374,27 @@ impl Workspace {
     /// row was added. Until the session list shows that session, or when it
     /// shows another start, Send again is off.
     fn pending_fault(&self, p: &Pending) -> Option<String> {
-        let live = self.screens.iter().map(|s| &s.info).find(|s| !p.pane.is_empty() && s.id == p.pane);
-        match (live, p.generation) {
-            (Some(s), Some(g)) if skiff_client::ledger::r#gen(s) == Some(g) => None,
-            (Some(s), Some(_)) => Some(i18n::arg("gpui.taskRestarted", "name", self.card_name(s))),
-            _ => Some(tr("gpui.taskVerifying").to_owned()),
+        // The insert said where the row goes. Without that, nothing can be
+        // checked: the person picks a recipient again.
+        if p.pane.is_empty() || p.generation.is_none() {
+            return Some(tr("gpui.taskNoSnapshot").to_owned());
+        }
+        // The row goes to the session To shows, or the retry is off.
+        let shown = match &self.task_dialog.as_ref()?.mode {
+            Mode::Send { to: Some(Target::Session(id)) } => Some(id.clone()),
+            Mode::Send { to: Some(Target::Skipper(key)) } => self.skipper_of(key).map(|i| self.screens[i].info.id.clone()),
+            _ => None,
+        };
+        match shown {
+            Some(id) if id != p.pane => return Some(tr("gpui.taskMoved").to_owned()),
+            Some(_) => {}
+            None => return Some(tr("gpui.taskVerifying").to_owned()),
+        }
+        let live = self.screens.iter().map(|s| &s.info).find(|s| s.id == p.pane);
+        match live {
+            Some(s) if skiff_client::ledger::r#gen(s) == p.generation => None,
+            Some(s) => Some(i18n::arg("gpui.taskRestarted", "name", self.card_name(s))),
+            None => Some(tr("gpui.taskVerifying").to_owned()),
         }
     }
 
@@ -413,7 +430,7 @@ impl Workspace {
     /// target refuses now. The last send's error does not count.
     pub(crate) fn task_unavailable(&self) -> bool {
         let Some(d) = &self.task_dialog else { return false };
-        if d.busy || self.task_fault().is_some() {
+        if d.busy || d.locked || self.task_fault().is_some() {
             return true;
         }
         match &d.mode {
@@ -425,13 +442,13 @@ impl Workspace {
     /// The task field takes no edit while a send runs, or while a task row
     /// of the draft waits to be sent again.
     pub(crate) fn task_field_locked(&self, key: &str) -> bool {
-        key == K_TEXT && self.task_dialog.as_ref().is_some_and(|d| d.busy || d.pending.is_some())
+        key == K_TEXT && self.task_dialog.as_ref().is_some_and(|d| d.busy || d.locked || d.pending.is_some())
     }
 
     /// The draft changed: a new send, with no last error and no operation.
     pub(crate) fn task_edited(&mut self) {
         if let Some(d) = &mut self.task_dialog
-            && !d.busy
+            && !d.busy && !d.locked
         {
             d.error = None;
             d.op = None;
@@ -574,6 +591,7 @@ impl Workspace {
     /// A pick in a picker of the dialog.
     pub(crate) fn task_pick(&mut self, field: &str, value: &str) {
         let Some(d) = &mut self.task_dialog else { return };
+        if d.locked { return }
         match (&mut d.mode, field) {
             (Mode::Send { to }, K_TO) => *to = Target::of(value),
             (Mode::New { project, worktree, .. }, K_PROJECT) => {
@@ -593,8 +611,10 @@ impl Workspace {
             K_PROJECT => PROJECT_STOP,
             _ => TYPE_STOP,
         });
-        // Another target or project is another send.
+        // Another target or project is another send. A picked recipient
+        // ends the lost start's choice.
         d.pending = None;
+        d.lost_new = None;
         self.task_edited();
     }
 
@@ -634,6 +654,7 @@ impl Workspace {
     /// selection that changed since then replaces nothing; the dialog draws
     /// again and asks for a new click.
     fn task_replace(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        if self.task_dialog.as_ref().is_some_and(|d| d.locked) { return }
         if !same_selection(&shown, self.replace_shown().as_ref()) {
             if let Some(d) = &mut self.task_dialog {
                 d.error = Some(tr("gpui.taskReplaceChanged").to_owned());
@@ -656,7 +677,7 @@ impl Workspace {
     /// CLI refuses under the pane lock when the pane holds any other set.
     fn task_run(&mut self, confirmed: Option<Vec<String>>, cx: &mut Context<Self>) {
         let Some(d) = &self.task_dialog else { return };
-        if d.busy || self.task_host_fault().is_some() {
+        if d.busy || d.locked || self.task_host_fault().is_some() {
             return;
         }
         let replace = confirmed.is_some();
@@ -695,7 +716,11 @@ impl Workspace {
             },
             (Mode::Send { to: Some(target) }, None) => {
                 let to = match target {
-                    Target::Session(id) => To::Session(id.clone()),
+                    // The exact session the dialog checked: its id and start.
+                    Target::Session(id) => To::Session {
+                        id: id.clone(),
+                        generation: self.screens.iter().map(|s| &s.info).find(|s| s.id == *id).and_then(skiff_client::ledger::r#gen),
+                    },
                     Target::Skipper(key) => To::Skipper(
                         self.sched_skippers().into_iter().find(|c| c.0 == *key).map_or_else(|| key.clone(), |c| c.1),
                     ),
@@ -763,6 +788,9 @@ impl Workspace {
     /// Start another session: back to the lost start's values, as a new send.
     fn task_start_again(&mut self) {
         let Some(d) = &mut self.task_dialog else { return };
+        if !matches!(d.mode, Mode::Send { to: None }) || d.pending.is_some() || d.op.is_some() || d.busy {
+            return;
+        }
         let Some(v) = d.lost_new.take() else { return };
         d.mode = Mode::New { project: v.project, worktree: v.worktree, kind: v.kind };
         d.error = None;
@@ -790,6 +818,11 @@ impl Workspace {
         // A session that started: the rest of the draft goes to it.
         if let Some(id) = started {
             d.mode = Mode::Send { to: Some(Target::Session(id)) };
+        }
+        if matches!(report.delivery, TaskDelivery::Sent | TaskDelivery::Blocked) {
+            d.locked = true;
+            d.error = report.error;
+            return;
         }
         if report.changed {
             // The waiting row or its session changed: nothing went, and Send asks again.
@@ -884,7 +917,7 @@ impl Workspace {
             lit: false,
             width,
             front: true,
-            disabled: self.task_dialog.as_ref().is_some_and(|d| d.busy),
+            disabled: self.task_dialog.as_ref().is_some_and(|d| d.busy || d.locked),
         };
         div()
             .h(px(32.))
@@ -949,7 +982,7 @@ impl Workspace {
         let inner = width - 40.;
         let mut body = div().flex_none().flex().flex_col().gap(px(6.)).px(px(20.)).pt(px(16.)).pb(px(16.));
         // What turns Send off now, from the live state, then the last send's error.
-        let mut lines: Vec<String> = self.task_fault().map(|f| f.line).into_iter().collect();
+        let mut lines: Vec<String> = if d.locked { Vec::new() } else { self.task_fault().map(|f| f.line).into_iter().collect() };
         lines.extend(d.error.clone().filter(|e| !lines.contains(e)));
         let error = (!lines.is_empty()).then(|| {
             div()
@@ -1056,6 +1089,7 @@ impl Workspace {
     pub(crate) fn task_extra(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let d = self.task_dialog.as_ref()?;
         let t = self.tokens;
+        if d.locked { return None }
         let words = if matches!(d.mode, Mode::Send { .. }) { tr("gpui.taskKeySend") } else { tr("gpui.taskKeyStart") };
         let enter = if cfg!(target_os = "macos") { "⌘+Enter" } else { "Ctrl+Enter" };
         let hint = div()
@@ -1098,7 +1132,9 @@ impl Workspace {
                 }))
         });
         // After a lost start: the person starts another session, on purpose.
-        let again = (d.lost_new.is_some() && replace.is_none()).then(|| {
+        // Only while nothing is picked, nothing waits and nothing runs.
+        let recovering = matches!(d.mode, Mode::Send { to: None }) && d.pending.is_none() && d.op.is_none() && !d.busy;
+        let again = (d.lost_new.is_some() && recovering && replace.is_none()).then(|| {
             let pressed = crate::tree::rgba_of(t.text, 0.14);
             crate::prompt::foot_button("task-start-again", START_AGAIN, tr("gpui.taskStartAnother"), t, cx)
                 .flex_none()

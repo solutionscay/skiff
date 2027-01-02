@@ -74,7 +74,16 @@ async fn run(cli: Cli) -> Result<i32> {
         | Cmd::Skipper { cmd: Some(_), .. }
     ) {
         if let Ok(c) = Client::connect(&socket).await {
-            check_daemon(c).await?;
+            if let Err(e) = check_daemon(c).await {
+                // `ledger … --json` ends with its JSON line also here.
+                if let Cmd::Ledger { cmd, .. } = &cli.cmd {
+                    if ledger::json_mode(cmd) {
+                        ledger::lines_to_stderr();
+                        return Ok(ledger::json_end(None, Err(e)));
+                    }
+                }
+                return Err(e);
+            }
         }
     }
     match cli.cmd {
@@ -161,10 +170,10 @@ async fn run(cli: Cli) -> Result<i32> {
     }
     match cli.cmd {
         Cmd::Ls { json } => sessions::ls(&c, json).await,
-        Cmd::New { name, cwd, agent, task_type, model, role, group, split, json, command, task, person } => {
+        Cmd::New { name, cwd, agent, task_type, model, role, group, split, json, command, task, person, exact_session } => {
             let opts = sessions::New { name, cwd, agent, task_type, model, role: role.map(Role::from), command };
             let Some(task) = task else { return sessions::new(&c, opts, group.as_deref(), split, json).await.map(|_| 0) };
-            return sessions::new_with_task(&c, &socket, opts, sessions::Place { group: group.as_deref(), split, json }, task, person).await;
+            return sessions::new_with_task(&c, &socket, opts, sessions::Place { group: group.as_deref(), split, json }, task, person, exact_session).await;
         }
         Cmd::Group(g) => group(&c, g).await,
         Cmd::Rename { session, name } => sessions::rename(&c, &session, &name).await,

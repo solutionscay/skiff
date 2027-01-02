@@ -40,6 +40,7 @@ use schema::{OWNER, TASKS, UIDS};
 use skiff_client::ledger::{OPEN, VERSION, WORKING};
 pub use write::claim;
 pub(crate) use write::{scope, sending, Scope};
+pub(crate) use commands::Inserted;
 #[cfg(test)]
 use write::*;
 #[cfg(test)]
@@ -108,6 +109,23 @@ pub async fn interrupted(socket: &Path, s: &skiff_core::session::SessionInfo, pe
     write::replace(&mut db, &mine, "interrupted")
 }
 
+pub(crate) fn send_generation(s: &skiff_core::session::SessionInfo) -> Result<i64> {
+    skiff_client::ledger::gen(s).ok_or_else(|| write::refused("changed", "the session has no start time to check. Nothing was sent".into()))
+}
+
+pub(crate) fn refusal_reason(e: &anyhow::Error) -> Option<&'static str> {
+    e.chain().find_map(|c| c.downcast_ref::<write::Refusal>()).map(|r| r.reason)
+}
+
+/// A conflict can leave the ledger state different from the delivery outcome.
+pub(crate) fn conflict_delivery(reason: Option<&str>) -> Option<&'static str> {
+    match reason {
+        Some("changed_after_delivery") => Some("sent"),
+        Some("changed_after_input") => Some("blocked"),
+        _ => None,
+    }
+}
+
 /// Runs one `skiff ledger` command. After a command that writes, work that no
 /// row holds open closes by itself (see [`auto_close`]).
 /// `new --task --json` keeps stdout to its one JSON document: the lines
@@ -129,12 +147,48 @@ pub(crate) fn say(line: &str) {
 
 /// The exit code: `send`'s for `send` and `add --send`, else 0.
 pub async fn run(socket: &Path, cmd: LedgerCmd, person: bool) -> Result<i32> {
-    run_adding(socket, cmd, person, &mut None).await
+    if !json_mode(&cmd) {
+        return run_adding(socket, cmd, person, &mut None).await;
+    }
+    // `--json`: stdout ends with one line for the client, from the row as
+    // it was inserted. Session names and stop results go to stderr.
+    lines_to_stderr();
+    let mut inserted = None;
+    let result = run_adding(socket, cmd, person, &mut inserted).await;
+    Ok(json_end(inserted.as_ref(), result))
+}
+
+/// `add`, `handoff` or `send` with `--json`.
+pub(crate) fn json_mode(cmd: &LedgerCmd) -> bool {
+    matches!(cmd, LedgerCmd::Add { json: true, .. } | LedgerCmd::Handoff { json: true, .. } | LedgerCmd::Send { json: true, .. })
+}
+
+/// Ends a `--json` command: the error on stderr, as `main` prints it, and
+/// the JSON line on stdout. The exit code maps as in `main`: a full disk
+/// is [`FULL`], another error 1.
+pub(crate) fn json_end(inserted: Option<&Inserted>, result: Result<i32>) -> i32 {
+    let (code, error, reason) = match &result {
+        Ok(code) => (*code, None, None),
+        Err(e) => {
+            let (code, line) = match full(e) {
+                Some(full) => (FULL, full),
+                None => (1, format!("{e:#}")),
+            };
+            eprintln!("skiff: {line}");
+            (code, Some(line), refusal_reason(e))
+        }
+    };
+    let (uid, pane, generation) = match inserted {
+        Some(i) => (Some(i.uid.as_str()), i.pane.as_deref(), i.generation),
+        None => (None, None, None),
+    };
+    println!("{}", serde_json::json!({ "uid": uid, "pane": pane, "generation": generation, "code": code, "error": error, "reason": reason, "delivery": conflict_delivery(reason) }));
+    code
 }
 
 /// [`run`], and the uid of the row this call added, also when it fails
 /// after the insert. `None`: it added no row.
-pub(crate) async fn run_adding(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<String>) -> Result<i32> {
+pub(crate) async fn run_adding(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<Inserted>) -> Result<i32> {
     let writes = !matches!(cmd, LedgerCmd::Ls { .. } | LedgerCmd::Show { .. } | LedgerCmd::Dir { .. } | LedgerCmd::Brief { .. } | LedgerCmd::Stale { .. });
     if writes {
         if let Some(low) = schema::low() {

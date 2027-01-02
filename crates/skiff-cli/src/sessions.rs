@@ -251,7 +251,7 @@ pub struct Place<'a> {
 /// `new --task`: the session starts, and once its agent is ready, the task
 /// goes in as a ledger task, as `ledger add --send --enter` does. The exit
 /// code is `send`'s.
-pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Place<'_>, task: String, person: bool) -> Result<i32> {
+pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Place<'_>, task: String, person: bool, exact_session: bool) -> Result<i32> {
     if o.agent.is_none() && o.task_type.is_none() {
         anyhow::bail!("--task needs --type or --agent. Nothing started");
     }
@@ -263,30 +263,32 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         crate::ledger::lines_to_stderr();
     }
     let info = if json { create_quiet(c, o, &at).await? } else { create(c, o, &at).await? };
-    let add = crate::args::LedgerCmd::Add {
-        pane: Some(info.id.clone()),
-        task,
-        title: None,
-        plan: false,
-        parent: None,
-        project: None,
-        state: None,
-        result: None,
-        reference: None,
-        task_type,
-        expect: None,
-        send: true,
-        enter: true,
-        shell: false,
-        replace: false,
-        confirmed: Vec::new(),
-    };
-    // The uid of the row this call adds: never another row of the pane.
     let mut inserted = None;
-    let sent = match crate::skipper::ready(c, &info.id).await {
-        Ok(_) => crate::ledger::run_adding(socket, add, person, &mut inserted).await,
-        Err(e) => Err(e),
-    };
+    let sent = async {
+        let expect_gen = exact_session.then(|| crate::ledger::send_generation(&info)).transpose()?;
+        crate::skipper::ready(c, &info.id).await?;
+        let add = crate::args::LedgerCmd::Add {
+            pane: Some(info.id.clone()),
+            task,
+            title: None,
+            plan: false,
+            parent: None,
+            project: None,
+            state: None,
+            result: None,
+            reference: None,
+            task_type,
+            expect: None,
+            send: true,
+            enter: true,
+            shell: false,
+            replace: false,
+            confirmed: Vec::new(),
+            expect_gen,
+            json: false,
+        };
+        crate::ledger::run_adding(socket, add, person, &mut inserted).await
+    }.await;
     if !json {
         return sent;
     }
@@ -294,21 +296,28 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         Ok(code) => (*code, None),
         Err(e) => (1, Some(format!("{e:#}"))),
     };
-    let task = task_doc(inserted.as_deref(), |uid| {
+    let task = task_doc(inserted.as_ref(), |uid| {
         let file = skiff_client::ledger::path().ok()?;
         skiff_client::ledger::by_uid(&file, uid).ok().flatten().map(|r| r.state)
     });
-    let doc = serde_json::json!({ "session": info, "task": task, "code": code, "error": error });
+    let doc = if exact_session {
+        let reason = sent.as_ref().err().and_then(crate::ledger::refusal_reason);
+        serde_json::json!({ "reason": reason, "delivery": crate::ledger::conflict_delivery(reason), "session": info, "task": task, "code": code, "error": error })
+    } else {
+        let task = inserted.as_ref().map(|i| serde_json::json!({ "uid": i.uid, "state": task["state"] }));
+        serde_json::json!({ "session": info, "task": task, "code": code, "error": error })
+    };
     print::json(&doc)?;
     Ok(code)
 }
 
 /// The `task` field of `new --task --json`: the row this call inserted,
-/// with its state read by that uid alone. No insert: no task. A state that
-/// cannot be read is null; the uid stays.
-fn task_doc(inserted: Option<&str>, state_of: impl FnOnce(&str) -> Option<String>) -> serde_json::Value {
+/// with the pane and generation it was written with, and its state read by
+/// that uid alone. No insert: no task. A state that cannot be read is
+/// null; the uid stays.
+fn task_doc(inserted: Option<&crate::ledger::Inserted>, state_of: impl FnOnce(&str) -> Option<String>) -> serde_json::Value {
     match inserted {
-        Some(uid) => serde_json::json!({ "uid": uid, "state": state_of(uid) }),
+        Some(i) => serde_json::json!({ "uid": i.uid, "pane": i.pane, "generation": i.generation, "state": state_of(&i.uid) }),
         None => serde_json::Value::Null,
     }
 }
@@ -1223,10 +1232,14 @@ mod task_doc_tests {
     #[test]
     fn the_report_names_only_the_inserted_row() {
         assert!(task_doc(None, |_| panic!("no lookup without an insert")).is_null());
-        let doc = task_doc(Some("aa000001"), |uid| (uid == "aa000001").then(|| "pending".to_owned()));
+        let i = crate::ledger::Inserted { uid: "aa000001".into(), pane: Some("p1".into()), generation: Some(3) };
+        let doc = task_doc(Some(&i), |uid| (uid == "aa000001").then(|| "pending".to_owned()));
         assert_eq!(doc["uid"], "aa000001");
         assert_eq!(doc["state"], "pending");
+        // The pane and generation as the insert wrote them.
+        assert_eq!((doc["pane"].as_str(), doc["generation"].as_i64()), (Some("p1"), Some(3)));
         // A state that cannot be read keeps the uid.
-        assert_eq!(task_doc(Some("aa000002"), |_| None)["uid"], "aa000002");
+        let j = crate::ledger::Inserted { uid: "aa000002".into(), pane: None, generation: None };
+        assert_eq!(task_doc(Some(&j), |_| None)["uid"], "aa000002");
     }
 }

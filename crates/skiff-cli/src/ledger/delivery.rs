@@ -135,6 +135,11 @@ pub fn undelivered(word: &str) -> bool {
     matches!(word, "refused" | "no turn") || word.starts_with("paste not confirmed")
 }
 
+/// An attempt with this evidence word was taken by the agent.
+pub fn delivered(word: &str) -> bool {
+    matches!(word, "turn started" | "text accepted")
+}
+
 /// The payload's size and SHA-256, in hex: the text exactly as it was
 /// handed to `send`, before Enter keys and the trailing newlines go.
 pub fn identity(text: &str) -> (i64, String) {

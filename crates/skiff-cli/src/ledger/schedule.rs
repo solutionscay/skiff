@@ -584,7 +584,7 @@ async fn deliver(socket: &Path, db: &Connection, row: &Row, text: Option<String>
         [&current.parent], |r| r.get::<_, bool>(0))? {
         return Ok(Step::Pending);
     }
-    let sent = send_row(socket, db, &current, SendOpts { text: text.into_iter().collect(), enter: true, shell: false }).await;
+    let sent = send_row(socket, db, &current, SendOpts { text: text.into_iter().collect(), enter: true, shell: false, expect: None }).await;
     let refused = match sent {
         // 8 and 11 typed into the pane and set it to need the person.
         Ok(0 | 8 | 11) => return Ok(Step::Sent),

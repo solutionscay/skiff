@@ -304,6 +304,8 @@ fn gpui_message(key: &str) -> Option<&'static str> {
         "gpui.taskStartAnother" => local("Start another session", "Iniciar otra sesión", "启动另一个会话"),
         "gpui.taskVerifying" => local("The session of this task is not in the session list yet.", "La sesión de esta tarea aún no está en la lista de sesiones.", "此任务的会话尚未出现在会话列表中。"),
         "gpui.taskRestarted" => local("{name} restarted since the task was added. Pick a recipient again.", "{name} se reinició después de añadir la tarea. Elige de nuevo el destinatario.", "{name} 在添加任务后已重启。请重新选择接收方。"),
+        "gpui.taskNoSnapshot" => local("Skiff cannot tell where this task goes. Pick a recipient to send the draft as a new task.", "Skiff no sabe adónde va esta tarea. Elige un destinatario para enviar el borrador como una tarea nueva.", "Skiff 无法确定此任务的去向。请选择接收方，把草稿作为新任务发送。"),
+        "gpui.taskMoved" => local("This task goes to another session than To. Pick a recipient again.", "Esta tarea va a otra sesión distinta de Para. Elige de nuevo el destinatario.", "此任务发往的会话与“发给”不同。请重新选择接收方。"),
         "gpui.taskSendAgain" => local("Send again", "Enviar de nuevo", "重新发送"),
         "gpui.taskNotDelivered" => local("The task was not delivered. It waits in the Tasks list.", "La tarea no se entregó. Espera en la lista de tareas.", "任务未送达，正在任务列表中等待。"),
         "gpui.taskUnknown" => local("The Host did not answer in time. Send again asks for the same send.", "El Host no respondió a tiempo. Enviar de nuevo consulta el mismo envío.", "主机未及时响应。再次发送会查询同一次发送。"),

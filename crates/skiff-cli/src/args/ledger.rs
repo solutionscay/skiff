@@ -140,7 +140,7 @@ pub enum ScheduleCmd {
 pub enum LedgerCmd {
     /// Add a task, or a plan with --plan, and make its work folder. Prints
     /// its id, uid, folder and result path, and the plan's uid for a task in
-    /// a plan.
+    /// a plan. With --expect-gen, it also prints the pane and generation.
     Add {
         /// The pane the task went to: an id, a unique prefix or a name. It
         /// must exist. A plan has no pane.
@@ -202,6 +202,17 @@ pub enum LedgerCmd {
         /// set refuses: nothing stops and nothing is sent.
         #[arg(long, value_name = "UIDS", value_delimiter = ',', requires = "replace")]
         confirmed: Vec<String>,
+        /// With --send: the pane's generation as the caller saw it. --pane
+        /// is then the session's full id, never a name or a prefix. A
+        /// session that is gone or restarted refuses: nothing is added,
+        /// stopped or sent.
+        #[arg(long, value_name = "N", requires = "send")]
+        expect_gen: Option<i64>,
+        /// Print one JSON line last: uid, pane and generation of the row
+        /// added, exit code, error and, for a refused check, its reason
+        /// (held). Every other line goes to stderr.
+        #[arg(long)]
+        json: bool,
     },
     /// Hand a task to a project's or a fleet's Skipper: add a hand-off row,
     /// start that Skipper if none runs, and send it the task. Exits with
@@ -210,6 +221,9 @@ pub enum LedgerCmd {
         after_help = "SCOPE is a project or a fleet, by its name in `skiff projects`. A name that is both is refused: use project:NAME or fleet:NAME. Both spellings always work.\nThe hand-off row is Admiral's: its pane is the project or fleet Skipper, and its result path is in that Skipper's results folder. That Skipper adds its own tasks under it with --parent UID, and reports it with `skiff ledger update UID --state done --result PATH`. A project or fleet Skipper cannot hand off.\nA project in a fleet whose Skipper runs is refused: hand off to the fleet. A fleet with project Skippers and no fleet Skipper is refused: the person starts the fleet Skipper, which takes them over.\nA new Skipper gets SKIPPER.md as its first message, with the task after it. A busy one keeps the row pending: `skiff watch` names it when that Skipper is idle.\n--parent may name a hand-off for a follow-up: the new hand-off joins its plan, or a new plan of Admiral's wraps both.\nSkiff writes brief.md in the hand-off's folder: the state of the rows the hand-off cites or joins, and the open work of the scope, at most 8 KiB. The message names it when the brief differs from the last one this Skipper got, and always for a new Skipper. `skiff ledger brief UID` prints it as of now."
     )]
     Handoff {
+        /// Require a CLI that checks the session ID and generation before delivery.
+        #[arg(long)]
+        exact_session: bool,
         /// The project or the fleet: NAME, project:NAME or fleet:NAME.
         #[arg(value_name = "SCOPE")]
         project: String,
@@ -230,6 +244,11 @@ pub enum LedgerCmd {
         /// Write no brief.md, and name none in the message.
         #[arg(long)]
         no_brief: bool,
+        /// Print one JSON line last: uid, pane and generation of the row
+        /// added, exit code, error and, for a refused check, its reason
+        /// (held). Every other line goes to stderr.
+        #[arg(long)]
+        json: bool,
     },
     /// Send a pending or interrupted task to its pane, then mark it sent.
     /// Exits with `send`'s code.
@@ -265,6 +284,10 @@ pub enum LedgerCmd {
         /// stdin with `-`.
         #[arg(long, value_name = "TEXT", requires = "expect_pane")]
         expect_task: Option<String>,
+        /// Print one JSON line last: exit code, error and, for a refused
+        /// check, its reason (changed, held). Every other line goes to stderr.
+        #[arg(long)]
+        json: bool,
     },
     /// Change a task. Only the given fields change. With no field it exits 1
     /// and changes nothing. A new pane, or the state

@@ -129,6 +129,9 @@ pub(super) enum Cmd {
         /// Exits with `send`'s code.
         #[arg(long, value_name = "TEXT", conflicts_with = "command")]
         task: Option<String>,
+        /// Require a CLI that checks the session ID and generation before delivery.
+        #[arg(long, requires = "task")]
+        exact_session: bool,
         /// With --task, from a shell outside Skiff: I am a person, not an agent.
         #[arg(long, requires = "task")]
         person: bool,
