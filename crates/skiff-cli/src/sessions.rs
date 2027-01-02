@@ -294,7 +294,7 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         Ok(code) => (*code, None),
         Err(e) => (1, Some(format!("{e:#}"))),
     };
-    let task = task_doc(inserted.as_deref(), |uid| {
+    let task = task_doc(inserted.as_ref(), |uid| {
         let file = skiff_client::ledger::path().ok()?;
         skiff_client::ledger::by_uid(&file, uid).ok().flatten().map(|r| r.state)
     });
@@ -304,11 +304,12 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
 }
 
 /// The `task` field of `new --task --json`: the row this call inserted,
-/// with its state read by that uid alone. No insert: no task. A state that
-/// cannot be read is null; the uid stays.
-fn task_doc(inserted: Option<&str>, state_of: impl FnOnce(&str) -> Option<String>) -> serde_json::Value {
+/// with the pane and generation it was written with, and its state read by
+/// that uid alone. No insert: no task. A state that cannot be read is
+/// null; the uid stays.
+fn task_doc(inserted: Option<&crate::ledger::Inserted>, state_of: impl FnOnce(&str) -> Option<String>) -> serde_json::Value {
     match inserted {
-        Some(uid) => serde_json::json!({ "uid": uid, "state": state_of(uid) }),
+        Some(i) => serde_json::json!({ "uid": i.uid, "pane": i.pane, "generation": i.generation, "state": state_of(&i.uid) }),
         None => serde_json::Value::Null,
     }
 }
@@ -1223,10 +1224,14 @@ mod task_doc_tests {
     #[test]
     fn the_report_names_only_the_inserted_row() {
         assert!(task_doc(None, |_| panic!("no lookup without an insert")).is_null());
-        let doc = task_doc(Some("aa000001"), |uid| (uid == "aa000001").then(|| "pending".to_owned()));
+        let i = crate::ledger::Inserted { uid: "aa000001".into(), pane: Some("p1".into()), generation: Some(3) };
+        let doc = task_doc(Some(&i), |uid| (uid == "aa000001").then(|| "pending".to_owned()));
         assert_eq!(doc["uid"], "aa000001");
         assert_eq!(doc["state"], "pending");
+        // The pane and generation as the insert wrote them.
+        assert_eq!((doc["pane"].as_str(), doc["generation"].as_i64()), (Some("p1"), Some(3)));
         // A state that cannot be read keeps the uid.
-        assert_eq!(task_doc(Some("aa000002"), |_| None)["uid"], "aa000002");
+        let j = crate::ledger::Inserted { uid: "aa000002".into(), pane: None, generation: None };
+        assert_eq!(task_doc(Some(&j), |_| None)["uid"], "aa000002");
     }
 }

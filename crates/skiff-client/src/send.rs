@@ -94,10 +94,15 @@ pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confi
     match run(cli, socket, &send_args(to, replace, confirmed), task) {
         Ok((code, out, err)) => {
             let mut r = report(code, &err, uid_of(&out));
-            if let To::Task { uid, .. } = to {
+            // The pane and generation the insert wrote, from its own output.
+            r.pane = line_of(&out, "pane ");
+            r.generation = line_of(&out, "generation ").and_then(|g| g.parse().ok());
+            if let To::Task { uid, pane, generation } = to {
                 r.task.get_or_insert_with(|| uid.clone());
+                r.pane = Some(pane.clone());
+                r.generation = *generation;
             }
-            with_row(r)
+            r
         }
         Err(e) => refused(&e),
     }
@@ -127,20 +132,7 @@ pub fn start(cli: &Path, socket: &Path, cwd: &Path, kind: &str, task: Option<&st
             _ => refused(last_line(&err).unwrap_or("skiff new failed")),
         };
     }
-    with_row(start_report(code, &out, &err))
-}
-
-/// The task row's pane and generation, read by its uid from the ledger
-/// here, where the CLI wrote it. A row that cannot be read leaves them out:
-/// a retry then waits until the recipient can be checked.
-fn with_row(mut r: TaskReport) -> TaskReport {
-    let Some(uid) = r.task.clone() else { return r };
-    let row = crate::ledger::path().ok().and_then(|f| crate::ledger::by_uid(&f, &uid).ok().flatten());
-    if let Some(row) = row {
-        r.pane = row.pane_id;
-        r.generation = row.pane_gen;
-    }
-    r
+    start_report(code, &out, &err)
 }
 
 /// The report of `new --task --json`: one document on stdout.
@@ -153,6 +145,8 @@ fn start_report(code: i32, out: &str, err: &str) -> TaskReport {
     let error = doc["error"].as_str().map(|e| e.trim_start_matches("skiff: ").to_owned());
     let mut r = report(code, err, task);
     r.session = session;
+    r.pane = doc["task"]["pane"].as_str().map(str::to_owned);
+    r.generation = doc["task"]["generation"].as_i64();
     if r.error.is_none() {
         r.error = error;
     }
@@ -172,7 +166,12 @@ fn refused(line: &str) -> TaskReport {
 
 /// The uid `ledger add` and `handoff` print on their `uid` line.
 fn uid_of(out: &str) -> Option<String> {
-    out.lines().find_map(|l| l.strip_prefix("uid ")).map(|u| u.trim().to_owned())
+    line_of(out, "uid ")
+}
+
+/// The value of the first stdout line that starts with `key`.
+fn line_of(out: &str, key: &str) -> Option<String> {
+    out.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
 /// What an exit code means for the person. 8 and 11: the text is in the
@@ -326,8 +325,12 @@ mod tests {
         assert_eq!(r.session.as_deref(), Some("s1"));
         assert_eq!((r.task, r.delivery), (None, TaskDelivery::None));
         assert!(r.error.is_some());
-        let out = r#"{"session":{"id":"s2"},"task":{"uid":"dd000001","state":"pending"},"code":4,"error":null}"#;
+        let out = r#"{"session":{"id":"s2"},"task":{"uid":"dd000001","pane":"s2","generation":7,"state":"pending"},"code":4,"error":null}"#;
         let r = start_report(4, out, "skiff: task dd000001 stays pending");
         assert_eq!((r.session.as_deref(), r.task.as_deref(), r.delivery), (Some("s2"), Some("dd000001"), TaskDelivery::Pending));
+        // The snapshot the insert wrote, not a later read.
+        assert_eq!((r.pane.as_deref(), r.generation), (Some("s2"), Some(7)));
+        let add = "id 4\nuid ee000001\nfolder /f\nresult /f/result.md\npane p9\ngeneration 11\n";
+        assert_eq!((line_of(add, "uid ").as_deref(), line_of(add, "pane ").as_deref(), line_of(add, "generation ").as_deref()), (Some("ee000001"), Some("p9"), Some("11")));
     }
 }

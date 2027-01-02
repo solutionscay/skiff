@@ -375,6 +375,24 @@ pub struct SendOpts {
     pub text: Vec<String>,
     pub enter: bool,
     pub shell: bool,
+    /// The exact session the caller saw, by id and generation: the send
+    /// goes to it, read on the connection that sends, or nowhere.
+    pub expect: Option<(String, i64)>,
+}
+
+/// The live session `id`, exactly, with the generation `gen`: a restore
+/// reuses the id with a new start. Anything else refuses before an action.
+pub(super) fn live_session<'a>(all: &'a [SessionInfo], id: &str, generation: Option<i64>) -> Result<&'a SessionInfo> {
+    let live = all.iter().find(|s| s.id == id && s.state != skiff_core::session::SessionState::Done);
+    match live {
+        Some(s) if generation.is_some() && gen(s) == generation => Ok(s),
+        Some(s) => bail!(
+            "session {id} restarted since the task was shown (generation {}, not {}). Nothing was stopped or sent",
+            gen(s).map_or_else(|| "?".to_owned(), |g| g.to_string()),
+            generation.map_or_else(|| "?".to_owned(), |g| g.to_string())
+        ),
+        None => bail!("session {id} is gone. Nothing was stopped or sent"),
+    }
 }
 
 /// Why `row`, whose pane is `s` now, cannot be sent: only a pending task,
@@ -519,7 +537,11 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     }
     let c = crate::connect(socket).await?;
     let all = c.list_sessions().await?;
-    let s = row.pane_id.as_deref().and_then(|p| resolve::session(&all, p).ok());
+    let s = match &o.expect {
+        // The session the caller saw, on this connection, which sends.
+        Some((id, g)) => Some(live_session(&all, id, Some(*g))?),
+        None => row.pane_id.as_deref().and_then(|p| resolve::session(&all, p).ok()),
+    };
     let last_undelivered = delivery::of(db, &row.uid)?.last().is_some_and(|a| a.evidence.as_deref().is_some_and(delivery::undelivered));
     if let Some(why) = unsendable(row, s, last_undelivered) {
         bail!(why);

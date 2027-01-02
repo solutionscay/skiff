@@ -139,8 +139,8 @@ pub enum ScheduleCmd {
 #[derive(Subcommand)]
 pub enum LedgerCmd {
     /// Add a task, or a plan with --plan, and make its work folder. Prints
-    /// its id, uid, folder and result path, and the plan's uid for a task in
-    /// a plan.
+    /// its id, uid, folder and result path, its pane and the pane's
+    /// generation when it has a pane, and the plan's uid for a task in a plan.
     Add {
         /// The pane the task went to: an id, a unique prefix or a name. It
         /// must exist. A plan has no pane.

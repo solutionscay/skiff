@@ -494,7 +494,7 @@ async fn a_task_on_another_socket_is_never_gone_and_is_not_sent_from_here() {
     let mut t = r(&theirs);
     t.live = None;
     assert_eq!(t.shown_state(), "pending");
-    let err = send_row(here, &db, &r(&theirs), SendOpts { text: vec![], enter: true, shell: false }).await.unwrap_err().to_string();
+    let err = send_row(here, &db, &r(&theirs), SendOpts { text: vec![], enter: true, shell: false, expect: None }).await.unwrap_err().to_string();
     assert!(err.contains("/tmp/other.sock") && !err.contains("gone"), "{err}");
     assert_eq!(one(&db, &theirs).unwrap().state, "pending");
     std::fs::remove_dir_all(&dir).unwrap();

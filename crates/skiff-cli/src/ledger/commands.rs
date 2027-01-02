@@ -7,7 +7,7 @@ use super::{brief, delivery, evidence, flush};
 use super::schema::{open, open_at, NOW};
 use super::write::{
     absolute, add_state, age, check_free, check_scope, check_writer, close, holders, folder_size, insert,
-    kind_word, message, pane_lock, unsendable, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
+    kind_word, live_session, message, pane_lock, unsendable, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
     Caller, New, Scope, SendOpts,
 };
 use crate::{print, resolve, LedgerCmd};
@@ -44,11 +44,19 @@ pub(super) fn replaced(db: &mut rusqlite::Connection, held: &[skiff_client::ledg
 /// the task `row` (`None` for `add`, whose row is new and pending) must be
 /// sendable, and the pane must take a send once its turn ended. A send that
 /// would be refused stops nothing: `Some(code)`, and the tasks stay as they are.
-async fn stop_for_replace(db: &mut rusqlite::Connection, socket: &Path, pane_id: Option<&str>, held: &[skiff_client::ledger::Row], row: Option<&skiff_client::ledger::Row>, shell: bool) -> Result<Option<i32>> {
+async fn stop_for_replace(db: &mut rusqlite::Connection, socket: &Path, pane_id: Option<&str>, held: &[skiff_client::ledger::Row], row: Option<&skiff_client::ledger::Row>, shell: bool, exact: Option<(String, i64)>) -> Result<Option<i32>> {
     let Some(p) = pane_id.filter(|_| !held.is_empty()) else { return Ok(None) };
     let c = crate::connect(socket).await?;
     let all = c.list_sessions().await?;
-    let Ok(s) = resolve::session(&all, p) else { return Ok(None) };
+    // With the exact session the caller saw, the stop acts on it, read on
+    // this connection, or refuses.
+    let s = match &exact {
+        Some((id, g)) => live_session(&all, id, Some(*g))?,
+        None => match resolve::session(&all, p) {
+            Ok(s) => s,
+            Err(_) => return Ok(None),
+        },
+    };
     if !s.turn.open {
         return Ok(None);
     }
@@ -130,28 +138,6 @@ pub(super) fn expected_match(row: &skiff_client::ledger::Row, e: &Expected) -> R
     )
 }
 
-/// The live session of `e.pane`, by its exact id, must have the expected
-/// generation: a restore reuses the id with a new start.
-async fn live_match(socket: &Path, e: &Expected) -> Result<()> {
-    let c = crate::connect(socket).await?;
-    let all = c.list_sessions().await?;
-    live_session_match(&all, e)
-}
-
-pub(super) fn live_session_match(all: &[skiff_core::session::SessionInfo], e: &Expected) -> Result<()> {
-    let live = all.iter().find(|s| s.id == e.pane && s.state != skiff_core::session::SessionState::Done);
-    match live {
-        Some(s) if e.gen.is_some() && gen(s) == e.gen => Ok(()),
-        Some(s) => bail!(
-            "session {} restarted since the task was shown (generation {}, not {}). Nothing was stopped or sent",
-            e.pane,
-            gen(s).map_or_else(|| "?".to_owned(), |g| g.to_string()),
-            e.gen.map_or_else(|| "?".to_owned(), |g| g.to_string())
-        ),
-        None => bail!("session {} is gone. Nothing was stopped or sent", e.pane),
-    }
-}
-
 /// The file in a hand-off's folder that says its new Skipper has not had
 /// its first message yet. It holds that Skipper's session id.
 const FIRST_OWED: &str = ".first-message";
@@ -204,10 +190,27 @@ pub(super) fn no_change(fields: &[&Option<String>]) -> bool {
     fields.iter().all(|f| f.is_none())
 }
 
-fn insert_and_print(db: &mut rusqlite::Connection, file: &Path, new: New) -> Result<String> {
+/// A row this call added, as it was written: its pane and the pane's
+/// generation then. A retry checks against these, never a later read.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Inserted {
+    pub uid: String,
+    pub pane: Option<String>,
+    pub generation: Option<i64>,
+}
+
+fn insert_and_print(db: &mut rusqlite::Connection, file: &Path, new: New, inserted: &mut Option<Inserted>) -> Result<String> {
+    let (pane, generation) = (new.pane_id.clone(), new.pane_gen);
     let (id, uid, result, plan) = insert(db, file, new)?;
+    *inserted = Some(Inserted { uid: uid.clone(), pane: pane.clone(), generation });
     let dir = one(db, &uid)?.work_dir.unwrap_or_default();
     super::say(&format!("id {id}\nuid {uid}\nfolder {dir}\nresult {result}"));
+    if let Some(p) = &pane {
+        super::say(&format!("pane {p}"));
+        if let Some(g) = generation {
+            super::say(&format!("generation {g}"));
+        }
+    }
     if let Some(p) = plan {
         // A task under a hand-off names the hand-off.
         super::say(&format!("{} {p}", one(db, &p).map(|r| r.kind).unwrap_or_else(|_| "plan".into())));
@@ -223,9 +226,9 @@ fn task_text(task: String) -> Result<String> {
     Ok(read_stdin()?.trim_end().to_string())
 }
 
-/// `inserted`: the uid of the row this call added, set as soon as it exists,
-/// so a later error still names it.
-pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<String>) -> Result<i32> {
+/// `inserted`: the row this call added, set as soon as it exists, so a
+/// later error still names it.
+pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<Inserted>) -> Result<i32> {
     match cmd {
         LedgerCmd::Add { pane: p, task, title, plan: is_plan, parent, project, state: st, result, reference, task_type, expect, send, enter, shell, replace, confirmed } => {
             let task_type = task_type.as_deref().map(skiff_core::tasks::check_name).transpose()?.map(str::to_string);
@@ -266,10 +269,9 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             };
             check_free(&held, replace)?;
             check_confirmed(&held, &confirmed)?;
-            let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held, None, shell).await?;
+            let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held, None, shell, None).await?;
             let new = New { plan: is_plan, parent, pane_id, pane_gen, project, task, title, state: st, result, reference, task_type, socket: here, owner, handoff: false, expects };
-            let uid = insert_and_print(&mut db, &file, new)?;
-            *inserted = Some(uid.clone());
+            let uid = insert_and_print(&mut db, &file, new, inserted)?;
             // The stop failed: the task waits as `ledger send --replace` leaves it.
             if let Some(code) = stopped {
                 eprintln!("skiff: task {uid} stays pending. Send it with: skiff ledger send {uid} --enter --replace");
@@ -277,7 +279,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             }
             if send {
                 let row = one(&db, &uid)?;
-                let code = send_row(socket, &db, &row, SendOpts { text: Vec::new(), enter, shell }).await?;
+                let code = send_row(socket, &db, &row, SendOpts { text: Vec::new(), enter, shell, expect: None }).await?;
                 return replaced(&mut db, &held, code);
             }
         }
@@ -336,8 +338,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 handoff: true,
                 expects,
             };
-            let uid = insert_and_print(&mut db, &file, new)?;
-            *inserted = Some(uid.clone());
+            let uid = insert_and_print(&mut db, &file, new, inserted)?;
             let row = one(&db, &uid)?;
             if !no_brief {
                 if let Err(e) = write_brief(socket, &db, &row, &s.id, ps.created).await {
@@ -354,7 +355,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 crate::skipper::ready(&c, &s.id).await?;
                 super::say(&format!("started the {name} Skipper"));
             }
-            let code = send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false }).await?;
+            let code = send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false, expect: None }).await?;
             // Only a confirmed send (0) delivered the instructions. On 8 or
             // 11 the text may sit in the box or was never submitted.
             if ps.created && code == 0 {
@@ -412,16 +413,11 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             };
             check_free(&held, replace)?;
             check_confirmed(&held, &confirmed)?;
-            // The live session, from skiffd: the pane id and the start the caller saw.
-            if let Some(e) = &expected {
-                live_match(socket, e).await?;
-            }
-            if let Some(code) = stop_for_replace(&mut db, socket, row.pane_id.as_deref(), &held, Some(&row), shell).await? {
+            // The session the caller saw, by id and generation: each action
+            // reads it on its own connection and acts on that session only.
+            let exact = expected.as_ref().map(|e| (e.pane.clone(), e.gen.unwrap_or_default()));
+            if let Some(code) = stop_for_replace(&mut db, socket, row.pane_id.as_deref(), &held, Some(&row), shell, exact.clone()).await? {
                 return Ok(code);
-            }
-            // Again right before the text goes in: a stop or a restore can come between.
-            if let Some(e) = &expected {
-                live_match(socket, e).await?;
             }
             // A new Skipper whose first message did not go in gets it now, before the hand-off.
             let first = if row.is_handoff() && text.is_empty() { first_message_due(&row)? } else { None };
@@ -429,7 +425,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 Some(f) => vec![format!("{f} Then take this hand-off. {}", message(&row))],
                 None => text,
             };
-            let code = send_row(socket, &db, &row, SendOpts { text, enter, shell }).await?;
+            let code = send_row(socket, &db, &row, SendOpts { text, enter, shell, expect: exact }).await?;
             if first.is_some() && code == 0 {
                 first_message_sent(&row);
             }
@@ -779,13 +775,12 @@ mod expected_tests {
     /// start; a ledger row that still names the old start does not count.
     #[test]
     fn send_again_needs_the_live_session_it_saw() {
-        let e = Expected { pane: "p1".into(), gen: Some(3), task: None };
-        assert!(super::live_session_match(&[live("p1", 3)], &e).is_ok());
-        assert!(super::live_session_match(&[live("p1", 4)], &e).is_err());
-        assert!(super::live_session_match(&[live("p10", 3)], &e).is_err());
-        assert!(super::live_session_match(&[], &e).is_err());
-        let no_gen = Expected { pane: "p1".into(), gen: None, task: None };
-        assert!(super::live_session_match(&[live("p1", 3)], &no_gen).is_err());
+        use super::live_session;
+        assert_eq!(live_session(&[live("p10", 3), live("p1", 3)], "p1", Some(3)).unwrap().id, "p1");
+        assert!(live_session(&[live("p1", 4)], "p1", Some(3)).is_err());
+        assert!(live_session(&[live("p10", 3)], "p1", Some(3)).is_err());
+        assert!(live_session(&[], "p1", Some(3)).is_err());
+        assert!(live_session(&[live("p1", 3)], "p1", None).is_err());
     }
 
     /// Send again goes only to the pane, generation and text the dialog

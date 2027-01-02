@@ -40,6 +40,7 @@ use schema::{OWNER, TASKS, UIDS};
 use skiff_client::ledger::{OPEN, VERSION, WORKING};
 pub use write::claim;
 pub(crate) use write::{scope, sending, Scope};
+pub(crate) use commands::Inserted;
 #[cfg(test)]
 use write::*;
 #[cfg(test)]
@@ -134,7 +135,7 @@ pub async fn run(socket: &Path, cmd: LedgerCmd, person: bool) -> Result<i32> {
 
 /// [`run`], and the uid of the row this call added, also when it fails
 /// after the insert. `None`: it added no row.
-pub(crate) async fn run_adding(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<String>) -> Result<i32> {
+pub(crate) async fn run_adding(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<Inserted>) -> Result<i32> {
     let writes = !matches!(cmd, LedgerCmd::Ls { .. } | LedgerCmd::Show { .. } | LedgerCmd::Dir { .. } | LedgerCmd::Brief { .. } | LedgerCmd::Stale { .. });
     if writes {
         if let Some(low) = schema::low() {

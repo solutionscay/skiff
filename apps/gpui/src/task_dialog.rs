@@ -365,11 +365,27 @@ impl Workspace {
     /// row was added. Until the session list shows that session, or when it
     /// shows another start, Send again is off.
     fn pending_fault(&self, p: &Pending) -> Option<String> {
-        let live = self.screens.iter().map(|s| &s.info).find(|s| !p.pane.is_empty() && s.id == p.pane);
-        match (live, p.generation) {
-            (Some(s), Some(g)) if skiff_client::ledger::r#gen(s) == Some(g) => None,
-            (Some(s), Some(_)) => Some(i18n::arg("gpui.taskRestarted", "name", self.card_name(s))),
-            _ => Some(tr("gpui.taskVerifying").to_owned()),
+        // The insert said where the row goes. Without that, nothing can be
+        // checked: the person picks a recipient again.
+        if p.pane.is_empty() || p.generation.is_none() {
+            return Some(tr("gpui.taskNoSnapshot").to_owned());
+        }
+        // The row goes to the session To shows, or the retry is off.
+        let shown = match &self.task_dialog.as_ref()?.mode {
+            Mode::Send { to: Some(Target::Session(id)) } => Some(id.clone()),
+            Mode::Send { to: Some(Target::Skipper(key)) } => self.skipper_of(key).map(|i| self.screens[i].info.id.clone()),
+            _ => None,
+        };
+        match shown {
+            Some(id) if id != p.pane => return Some(tr("gpui.taskMoved").to_owned()),
+            Some(_) => {}
+            None => return Some(tr("gpui.taskVerifying").to_owned()),
+        }
+        let live = self.screens.iter().map(|s| &s.info).find(|s| s.id == p.pane);
+        match live {
+            Some(s) if skiff_client::ledger::r#gen(s) == p.generation => None,
+            Some(s) => Some(i18n::arg("gpui.taskRestarted", "name", self.card_name(s))),
+            None => Some(tr("gpui.taskVerifying").to_owned()),
         }
     }
 
@@ -585,8 +601,10 @@ impl Workspace {
             K_PROJECT => PROJECT_STOP,
             _ => TYPE_STOP,
         });
-        // Another target or project is another send.
+        // Another target or project is another send. A picked recipient
+        // ends the lost start's choice.
         d.pending = None;
+        d.lost_new = None;
         self.task_edited();
     }
 
@@ -755,6 +773,9 @@ impl Workspace {
     /// Start another session: back to the lost start's values, as a new send.
     fn task_start_again(&mut self) {
         let Some(d) = &mut self.task_dialog else { return };
+        if !matches!(d.mode, Mode::Send { to: None }) || d.pending.is_some() || d.op.is_some() || d.busy {
+            return;
+        }
         let Some(v) = d.lost_new.take() else { return };
         d.mode = Mode::New { project: v.project, worktree: v.worktree, kind: v.kind };
         d.error = None;
@@ -1090,7 +1111,9 @@ impl Workspace {
                 }))
         });
         // After a lost start: the person starts another session, on purpose.
-        let again = (d.lost_new.is_some() && replace.is_none()).then(|| {
+        // Only while nothing is picked, nothing waits and nothing runs.
+        let recovering = matches!(d.mode, Mode::Send { to: None }) && d.pending.is_none() && d.op.is_none() && !d.busy;
+        let again = (d.lost_new.is_some() && recovering && replace.is_none()).then(|| {
             let pressed = crate::tree::rgba_of(t.text, 0.14);
             crate::prompt::foot_button("task-start-again", START_AGAIN, tr("gpui.taskStartAnother"), t, cx)
                 .flex_none()
