@@ -431,6 +431,10 @@ impl Workspace {
                 )
             },
         ];
+        // The two task dialogs are off: no palette command and no menu item.
+        if !crate::task_dialog::ENABLED {
+            cmds.retain(|c| !matches!(c.id, "cmd.newSessionInProject" | "cmd.sendTask"));
+        }
         // `groupCloseEntries`: Ungroup and Kill all sessions…, for the group on screen.
         if let Some(g) = self.shown_group() {
             for e in self.group_close_items(g) {

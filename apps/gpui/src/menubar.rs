@@ -232,7 +232,7 @@ impl Workspace {
             i18n::fill(&words, &[("skiff-agent", name)])
         };
         // DESCRIBE in app/keys.ts, then FIXED_SHORTCUTS in ui/infoDialogs.ts.
-        vec![
+        let mut lines: Vec<Line> = vec![
             (i18n::tr("section.file"), i18n::tr("key.new-session").into(), label_of("new-session")),
             (i18n::tr("section.file"), i18n::tr("key.new-session-in-project").into(), label_of("new-session-in-project")),
             (i18n::tr("section.file"), i18n::tr("key.new-worktree").into(), label_of("new-worktree")),
@@ -383,7 +383,13 @@ impl Workspace {
             (i18n::tr("section.menus"), i18n::tr("fixed.menus.close").into(), "Esc / ←".into()),
             (i18n::tr("section.dialogs"), i18n::tr("fixed.dialogs.close").into(), "Esc".into()),
             (i18n::tr("section.dialogs"), i18n::tr("fixed.dialogs.run").into(), "Enter".into()),
-        ]
+        ];
+        // The two task dialogs are off: no F1 row.
+        if !crate::task_dialog::ENABLED {
+            let off = [i18n::tr("key.send-task"), i18n::tr("key.new-session-in-project")];
+            lines.retain(|l| !off.contains(&l.1.as_str()));
+        }
+        lines
     }
 
     /// A key while a sheet is open. False: the key types a character into the search.

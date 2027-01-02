@@ -182,6 +182,10 @@ pub fn build(overrides: &BTreeMap<String, String>) -> Keymap {
     let mut now = Vec::new();
     let mut set = Vec::new();
     for (action, default, _) in ACTIONS {
+        // Actions that are off have no key: the keydown stays free.
+        if !crate::task_dialog::ENABLED && crate::task_dialog::ACTIONS.contains(&action) {
+            continue;
+        }
         let spec = match overrides.get(action) {
             Some(spec) => {
                 set.push(action);
@@ -421,4 +425,20 @@ pub fn pressed(e: &KeyDownEvent) -> Pressed {
         .iter()
         .any(|action| default_of(action).is_some_and(|d| d == combo));
     if moved { Pressed::Free } else { Pressed::Same }
+}
+
+#[cfg(test)]
+mod off_tests {
+    use super::build;
+
+    /// While the task dialogs are off, their actions have no key, also one
+    /// set in `[keys]`: Ctrl+Shift+Alt+D and Ctrl+Shift+Alt+T stay free.
+    #[test]
+    fn task_dialog_keys_are_free_while_off() {
+        let mut set = std::collections::BTreeMap::new();
+        set.insert("send-task".to_owned(), "ctrl+shift+alt+d".to_owned());
+        let map = build(&set);
+        let bound = map.now.iter().any(|(a, _)| crate::task_dialog::ACTIONS.contains(a));
+        assert_eq!(bound, crate::task_dialog::ENABLED);
+    }
 }

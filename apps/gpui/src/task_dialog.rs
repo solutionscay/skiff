@@ -24,6 +24,14 @@ use crate::{
     worktrees,
 };
 
+/// Send task… and New session in project… are on. Off: no menu item,
+/// palette command, key or F1 row opens them, and their two keys are free.
+/// The code stays for the release that turns them on.
+pub const ENABLED: bool = false;
+
+/// The keymap actions that open the two dialogs.
+pub const ACTIONS: [&str; 2] = ["send-task", "new-session-in-project"];
+
 /// The search fields of the pickers, and the task field.
 pub const K_TO: &str = "task.to";
 pub const K_PROJECT: &str = "task.project";

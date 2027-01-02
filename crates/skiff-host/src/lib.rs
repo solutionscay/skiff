@@ -42,7 +42,7 @@ pub use ledger::set_this_mac;
 
 /// What this service offers.
 pub fn capabilities() -> Vec<Capability> {
-    vec![
+    let mut all = vec![
         Capability::projects(),
         Capability::projects_watch(),
         Capability::data_events(),
@@ -75,8 +75,13 @@ pub fn capabilities() -> Vec<Capability> {
         Capability::image_cache_ranges(),
         Capability::disk_use(),
         Capability::skipper_cleanup(),
-        Capability::task_send(),
-    ]
+    ];
+    // Off until the apps' task dialogs ship: a Host that offers no
+    // `task_send` refuses its requests as any family it does not offer.
+    if tasks::OFFERED {
+        all.push(Capability::task_send());
+    }
+    all
 }
 
 /// This run's Hello: the Host's durable id from the store beside the

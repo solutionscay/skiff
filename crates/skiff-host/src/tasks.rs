@@ -15,6 +15,10 @@ use skiff_host_api::{Error, Request, Response, TaskOp, TaskReport, TaskTo};
 
 use super::{known_worktree, Reach};
 
+/// This service offers `task_send@1`. Off until the apps' Send task and
+/// New session dialogs ship: the contract can still change.
+pub(super) const OFFERED: bool = false;
+
 /// How long a finished operation stays readable.
 const KEEP: Duration = Duration::from_secs(30 * 60);
 /// At most this many finished operations are kept.
@@ -142,6 +146,14 @@ mod tests {
     /// The tests share the Host's one operation table and its eight slots:
     /// one at a time.
     static TABLE: Mutex<()> = Mutex::new(());
+
+    /// While `task_send` is off, the Hello does not offer it, so a request
+    /// of its family is refused as unsupported.
+    #[test]
+    fn task_send_is_not_offered_while_off() {
+        let offered = super::super::capabilities().iter().any(|c| c.name == skiff_host_api::TASK_SEND);
+        assert_eq!(offered, OFFERED);
+    }
 
     /// A repeat of a known operation starts nothing and answers its state.
     #[test]
