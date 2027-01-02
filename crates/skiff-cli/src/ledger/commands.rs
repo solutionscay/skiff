@@ -1,13 +1,13 @@
 //! One `skiff ledger` command, matched and sequenced over the read and write sides.
 use super::read::{
-    container, full_list, join, keep, live, one, pane, print_attempts, print_one, print_rows, print_stale, project_of, rank, stale,
+    container, full_list, join, keep, live, one, pane, pane_exact, print_attempts, print_one, print_rows, print_stale, project_of, rank, stale,
     state, sweep, top, tree, under, View,
 };
 use super::{brief, delivery, evidence, flush};
 use super::schema::{open, open_at, NOW};
 use super::write::{
     absolute, add_state, age, check_free, check_scope, check_writer, close, holders, folder_size, insert,
-    kind_word, live_session, message, refused, pane_lock, unsendable, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
+    kind_word, live_session, message, refused, settle_last_send, pane_lock, unsendable, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
     Caller, New, Scope, SendOpts,
 };
 use crate::{print, resolve, LedgerCmd};
@@ -230,7 +230,7 @@ fn task_text(task: String) -> Result<String> {
 /// later error still names it.
 pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserted: &mut Option<Inserted>) -> Result<i32> {
     match cmd {
-        LedgerCmd::Add { pane: p, task, title, plan: is_plan, parent, project, state: st, result, reference, task_type, expect, send, enter, shell, replace, confirmed, json: _ } => {
+        LedgerCmd::Add { pane: p, task, title, plan: is_plan, parent, project, state: st, result, reference, task_type, expect, send, enter, shell, replace, confirmed, expect_gen, json: _ } => {
             let task_type = task_type.as_deref().map(skiff_core::tasks::check_name).transpose()?.map(str::to_string);
             let expects = expect.as_deref().map(evidence::expects).transpose()?.map(str::to_string);
             let task = task_text(task)?;
@@ -238,8 +238,15 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 bail!("a plan leaves no evidence of its own: give --expect to its tasks");
             }
             let st = add_state(st.as_deref(), is_plan, send)?.to_string();
-            let target = match p {
-                Some(p) if !is_plan => Some(pane(socket, &p).await?),
+            // With --expect-gen: the exact session the caller picked, by id
+            // and generation, checked again on each connection that stops or sends.
+            let exact = match (&p, expect_gen) {
+                (Some(p), Some(g)) => Some((p.clone(), g)),
+                _ => None,
+            };
+            let target = match (p, &exact) {
+                (Some(_), Some((id, g))) => Some(pane_exact(socket, id, *g).await?),
+                (Some(p), None) if !is_plan => Some(pane(socket, &p).await?),
                 _ => None,
             };
             let (pane_id, pane_gen, project) = match &target {
@@ -269,7 +276,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             };
             check_free(&held, replace)?;
             check_confirmed(&held, &confirmed)?;
-            let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held, None, shell, None).await?;
+            let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held, None, shell, exact.clone()).await?;
             let new = New { plan: is_plan, parent, pane_id, pane_gen, project, task, title, state: st, result, reference, task_type, socket: here, owner, handoff: false, expects };
             let uid = insert_and_print(&mut db, &file, new, inserted)?;
             // The stop failed: the task waits as `ledger send --replace` leaves it.
@@ -279,7 +286,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             }
             if send {
                 let row = one(&db, &uid)?;
-                let code = send_row(socket, &db, &row, SendOpts { text: Vec::new(), enter, shell, expect: None }).await?;
+                let code = send_row(socket, &db, &row, SendOpts { text: Vec::new(), enter, shell, expect: exact }).await?;
                 return replaced(&mut db, &held, code);
             }
         }
@@ -355,7 +362,8 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 crate::skipper::ready(&c, &s.id).await?;
                 super::say(&format!("started the {name} Skipper"));
             }
-            let code = send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false, expect: None }).await?;
+            // The Skipper this call found or started, by id and generation.
+            let code = send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false, expect: gen(s).map(|g| (s.id.clone(), g)) }).await?;
             // Only a confirmed send (0) delivered the instructions. On 8 or
             // 11 the text may sit in the box or was never submitted.
             if ps.created && code == 0 {
@@ -406,6 +414,10 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             };
             if let Some(e) = &expected {
                 expected_match(&row, e)?;
+            }
+            // Under the lock: a send that went in is never made again.
+            if settle_last_send(&db, &row)? {
+                return Ok(0);
             }
             let held = match row.pane_id.as_deref().filter(|_| row.kind == "task") {
                 Some(p) => holders(&db, p, socket, &row.owner, Some(row.id))?,
@@ -779,6 +791,10 @@ mod expected_tests {
         assert_eq!(live_session(&[live("p10", 3), live("p1", 3)], "p1", Some(3)).unwrap().id, "p1");
         assert!(live_session(&[live("p1", 4)], "p1", Some(3)).is_err());
         assert!(live_session(&[live("p10", 3)], "p1", Some(3)).is_err());
+        // A session named after the picked id is another session.
+        let mut named = live("q2", 3);
+        named.name = Some("p1".into());
+        assert!(live_session(&[named], "p1", Some(3)).is_err());
         assert!(live_session(&[], "p1", Some(3)).is_err());
         assert!(live_session(&[live("p1", 3)], "p1", None).is_err());
     }

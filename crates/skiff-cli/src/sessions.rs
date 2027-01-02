@@ -280,6 +280,7 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         shell: false,
         replace: false,
         confirmed: Vec::new(),
+        expect_gen: None,
         json: false,
     };
     // The uid of the row this call adds: never another row of the pane.

@@ -231,7 +231,7 @@ fn host_request(op: String, work: Work) -> Request {
         Work::Send { to, text, replace, confirmed } => Request::TaskSend {
             op,
             to: match to {
-                To::Session(session) => TaskTo::Session { session },
+                To::Session { id, generation } => TaskTo::Session { session: id, generation },
                 To::Skipper(scope) => TaskTo::Skipper { scope },
                 To::Task { uid, pane, generation } => TaskTo::Task { uid, pane, generation },
             },
@@ -705,7 +705,11 @@ impl Workspace {
             },
             (Mode::Send { to: Some(target) }, None) => {
                 let to = match target {
-                    Target::Session(id) => To::Session(id.clone()),
+                    // The exact session the dialog checked: its id and start.
+                    Target::Session(id) => To::Session {
+                        id: id.clone(),
+                        generation: self.screens.iter().map(|s| &s.info).find(|s| s.id == *id).and_then(skiff_client::ledger::r#gen),
+                    },
                     Target::Skipper(key) => To::Skipper(
                         self.sched_skippers().into_iter().find(|c| c.0 == *key).map_or_else(|| key.clone(), |c| c.1),
                     ),

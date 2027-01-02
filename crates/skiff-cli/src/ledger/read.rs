@@ -13,6 +13,7 @@ use crate::clock::clock;
 use crate::{print, resolve};
 
 use super::{path, Row, GRAND, NOW};
+use super::write::live_session;
 
 const STATES: [&str; 4] = ["sent", "pending", "blocked", "done"];
 
@@ -227,6 +228,13 @@ pub(super) async fn pane(socket: &Path, arg: &str) -> Result<SessionInfo> {
     let c = crate::connect(socket).await?;
     let all = c.list_sessions().await?;
     resolve::session(&all, arg).cloned()
+}
+
+/// The session `id` exactly, at generation `g`: no name or prefix lookup.
+pub(super) async fn pane_exact(socket: &Path, id: &str, g: i64) -> Result<SessionInfo> {
+    let c = crate::connect(socket).await?;
+    let all = c.list_sessions().await?;
+    live_session(&all, id, Some(g)).cloned()
 }
 
 /// The project whose folder holds the pane's folder, else the folder's name.

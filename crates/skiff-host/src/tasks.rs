@@ -106,7 +106,7 @@ pub(super) async fn answer(request: Request) -> Result<Response, Error> {
         }
         Request::TaskSend { op, to, task, replace, confirmed } => {
             let to = match to {
-                TaskTo::Session { session } => To::Session(session),
+                TaskTo::Session { session, generation } => To::Session { id: session, generation },
                 TaskTo::Skipper { scope } => To::Skipper(scope),
                 TaskTo::Task { uid, pane, generation } => To::Task { uid, pane, generation },
             };

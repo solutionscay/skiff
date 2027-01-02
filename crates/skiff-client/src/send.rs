@@ -17,8 +17,9 @@ use crate::ledger::{Row, GRAND};
 /// Where a task goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum To {
-    /// A session, by its full id.
-    Session(String),
+    /// A session, by its full id, at `generation`: the CLI sends to that
+    /// session only, never to a name or a prefix.
+    Session { id: String, generation: Option<i64> },
     /// A project or fleet Skipper, as `ledger handoff` names it: a project,
     /// `project:NAME` or `fleet:NAME`.
     Skipper(String),
@@ -53,9 +54,13 @@ pub fn held<'a>(rows: &'a [Row], pane: &str) -> Vec<&'a Row> {
 /// `--json` (see [`takes_json`]).
 pub fn send_args(to: &To, replace: bool, confirmed: &[String], json: bool) -> Vec<String> {
     let mut args: Vec<String> = match to {
-        To::Session(id) => ["ledger", "add", "--pane", id, "--task", "-", "--send", "--enter"]
-            .map(str::to_owned)
-            .to_vec(),
+        To::Session { id, generation } => {
+            let mut a: Vec<String> = ["ledger", "add", "--pane", id, "--task", "-", "--send", "--enter"].map(str::to_owned).to_vec();
+            if let Some(g) = generation {
+                a.push(format!("--expect-gen={g}"));
+            }
+            a
+        }
         To::Skipper(scope) => ["ledger", "handoff", scope, "-"].map(str::to_owned).to_vec(),
         To::Task { uid, pane, generation } => {
             let mut a: Vec<String> = ["ledger", "send", uid, "--enter", "--expect-pane", pane, "--expect-task", "-"].map(str::to_owned).to_vec();
@@ -91,13 +96,25 @@ pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confi
     }
     let bad = |v: &str| v.is_empty() || v.starts_with('-');
     let bad_target = match to {
-        To::Session(v) | To::Skipper(v) => bad(v),
+        To::Session { id, .. } => bad(id),
+        To::Skipper(v) => bad(v),
         To::Task { uid, pane, .. } => bad(uid) || bad(pane),
     };
     if bad_target || confirmed.iter().any(|u| u.is_empty() || u.contains([',', '-', ' '])) {
         return refused("the target is not valid");
     }
-    let json = takes_json(cli, to);
+    let help = help_of(cli, to);
+    // The first send goes to the picked session only. A CLI that cannot
+    // check that, or a session with no start to check, sends nothing.
+    if let To::Session { generation, .. } = to {
+        if !help_names(&help, "--expect-gen") {
+            return refused("the skiff CLI on this Host cannot check the exact session. Update Skiff on the Host. Nothing was sent");
+        }
+        if generation.is_none() {
+            return refused("the session has no start time to check. Nothing was sent");
+        }
+    }
+    let json = help_names(&help, "--json");
     match run(cli, socket, &send_args(to, replace, confirmed, json), task) {
         Ok((code, out, err)) => {
             let mut r = send_report(code, &out, &err);
@@ -186,12 +203,12 @@ fn send_report(code: i32, out: &str, err: &str) -> TaskReport {
     r
 }
 
-/// True when this CLI's `ledger add`, `handoff` or `send` takes `--json`:
-/// its help names it. An older CLI refuses an unknown flag before it reads
-/// the task, so the flag goes only where it is known.
-fn takes_json(cli: &Path, to: &To) -> bool {
+/// The help of the CLI's `ledger add`, `handoff` or `send`, for `to`;
+/// empty if it cannot run. An older CLI refuses an unknown flag before it
+/// reads the task, so a flag goes only where the help names it.
+fn help_of(cli: &Path, to: &To) -> String {
     let sub = match to {
-        To::Session(_) => "add",
+        To::Session { .. } => "add",
         To::Skipper(_) => "handoff",
         To::Task { .. } => "send",
     };
@@ -203,12 +220,15 @@ fn takes_json(cli: &Path, to: &To) -> bool {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .is_ok_and(|o| o.status.success() && help_names_json(&String::from_utf8_lossy(&o.stdout)))
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
 }
 
-/// True when an option line of `help` starts with the token `--json`.
-fn help_names_json(help: &str) -> bool {
-    help.lines().any(|l| l.split_whitespace().next() == Some("--json"))
+/// True when an option line of `help` starts with the token `flag`.
+fn help_names(help: &str, flag: &str) -> bool {
+    help.lines().any(|l| l.split_whitespace().next() == Some(flag))
 }
 
 /// The row `ledger add --json` or `handoff --json` added: the last
@@ -354,11 +374,13 @@ mod tests {
         assert_eq!(uids, ["aa000001", "aa000002"]);
         assert!(held(&rows, "p3").is_empty());
 
-        let to = To::Session("p1".into());
+        let to = To::Session { id: "p1".into(), generation: Some(3) };
         let confirmed = vec!["aa000001".to_owned(), "aa000002".to_owned()];
         assert!(!send_args(&to, false, &confirmed, true).iter().any(|a| a.starts_with("--replace") || a.starts_with("--confirmed")));
         let args = send_args(&to, true, &confirmed, true);
         assert!(args.contains(&"--replace".to_owned()));
+        // The first send names the exact session: full id and generation.
+        assert!(args.contains(&"--expect-gen=3".to_owned()));
         // Replace names every task the person saw, for the check under the pane lock.
         assert!(args.contains(&"--confirmed=aa000001,aa000002".to_owned()));
         // A hand-off never replaces.
@@ -375,15 +397,15 @@ mod tests {
     /// names the pane, generation and text the caller shows.
     #[test]
     fn replace_needs_its_tasks_and_send_again_its_row() {
-        let r = send(Path::new("/nonexistent/skiff"), Path::new("/nonexistent/sock"), &To::Session("p1".into()), "x", true, &[]);
+        let r = send(Path::new("/nonexistent/skiff"), Path::new("/nonexistent/sock"), &To::Session { id: "p1".into(), generation: Some(3) }, "x", true, &[]);
         assert!(r.error.is_some() && r.delivery == TaskDelivery::None);
         let args = send_args(&To::Task { uid: "aa000001".into(), pane: "p1".into(), generation: Some(3) }, false, &[], true);
         assert!(args.windows(2).any(|w| w == ["--expect-pane", "p1"]));
         assert!(args.contains(&"--expect-gen=3".to_owned()));
         assert!(args.windows(2).any(|w| w == ["--expect-task", "-"]));
         // The probe takes the option token only, never a word in its text.
-        assert!(help_names_json("Options:\n      --json    Print one JSON line last\n"));
-        assert!(!help_names_json("      --person  as --json does\n  \u{1b}[1m--json\u{1b}[0m  x\n"));
+        assert!(help_names("Options:\n      --json    Print one JSON line last\n", "--json"));
+        assert!(!help_names("      --person  as --json does\n  \u{1b}[1m--json\u{1b}[0m  x\n", "--json"));
         let r = send_report(1, "{\"uid\":null,\"code\":1,\"reason\":\"changed\"}\n", "skiff: task aa000001 changed since it was shown: it goes to p2");
         assert!(r.changed);
     }

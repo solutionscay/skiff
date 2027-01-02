@@ -380,8 +380,6 @@ pub struct SendOpts {
     pub expect: Option<(String, i64)>,
 }
 
-/// The live session `id`, exactly, with the generation `gen`: a restore
-/// reuses the id with a new start. Anything else refuses before an action.
 /// A refused check of the task or session the caller saw, with a reason
 /// for `--json`: `changed` (the task or its session is not as shown) or
 /// `held` (the pane holds other tasks). Nothing was stopped or sent.
@@ -403,6 +401,9 @@ pub(super) fn refused(reason: &'static str, line: String) -> anyhow::Error {
     anyhow::Error::new(Refusal { reason, line })
 }
 
+/// The live session `id`, exactly, with the generation `gen`: a restore
+/// reuses the id with a new start. Anything else refuses before an action.
+/// No name or prefix lookup.
 pub(super) fn live_session<'a>(all: &'a [SessionInfo], id: &str, generation: Option<i64>) -> Result<&'a SessionInfo> {
     let live = all.iter().find(|s| s.id == id && s.state != skiff_core::session::SessionState::Done);
     match live {
@@ -550,6 +551,31 @@ pub(super) fn state_after(code: i32) -> Option<&'static str> {
     }
 }
 
+/// What the last send attempt of a pending or blocked `row` says before
+/// it is sent again. A confirmed delivery (the state write after it
+/// failed): the row is set sent, and `true`, nothing to send. An attempt
+/// that did not finish, or is uncertain: the text may be in the pane, so
+/// it refuses. Else `false`.
+pub(super) fn settle_last_send(db: &Connection, row: &Row) -> Result<bool> {
+    if !matches!(row.state.as_str(), "pending" | "blocked") {
+        return Ok(false);
+    }
+    let attempts = delivery::of(db, &row.uid)?;
+    let Some(last) = attempts.iter().rev().find(|a| a.kind == "send") else { return Ok(false) };
+    match last.evidence.as_deref() {
+        Some(w) if delivery::delivered(w) => {
+            db.execute(&format!("UPDATE tasks SET state = 'sent', updated_at = {NOW} WHERE id = ?1 AND state = ?2"), params![row.id, row.state])?;
+            super::say(&format!("task {} was delivered already (delivery {}): it is sent now. Nothing was sent", row.uid, last.id));
+            Ok(true)
+        }
+        None | Some(delivery::UNCERTAIN) => bail!(
+            "the last send of task {} (delivery {}) did not finish: its text may be in the pane. Check the pane. If the task went in, set it sent with skiff ledger update {} --state sent. Nothing was sent",
+            row.uid, last.id, row.uid
+        ),
+        Some(_) => Ok(false),
+    }
+}
+
 /// Sends the task `row` to its pane with `send`'s checks, then
 /// records the outcome. Returns `send`'s exit code.
 pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendOpts) -> Result<i32> {
@@ -595,7 +621,18 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     };
     let code = sent.code;
     let e = delivery::Evidence::of_outcome(&sent, o.enter && sessions::is_agent(s));
-    delivery::end(db, attempt, e)?;
+    // The evidence and the task's state in one write: a confirmed
+    // delivery never leaves the row pending.
+    let tx = db.unchecked_transaction()?;
+    delivery::end(&tx, attempt, e)?;
+    if let Some(st) = state_after(code) {
+        // Only from the state read: a send that raced this one keeps its own.
+        tx.execute(
+            &format!("UPDATE tasks SET state = ?2, pane_gen = ?3, updated_at = {NOW} WHERE id = ?1 AND state = ?4"),
+            params![row.id, st, gen(s), row.state],
+        )?;
+    }
+    tx.commit()?;
     let (bytes, sha) = delivery::identity(&text);
     let held = match sent.exact {
         Some(true) => ", box: exact",
@@ -605,11 +642,6 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     super::say(&format!("delivery {attempt}: {bytes} bytes, sha256 {}, {}{held}", &sha[..12], e.word()));
     match state_after(code) {
         Some(st) => {
-            // Only from the state read: a send that raced this one keeps its own.
-            db.execute(
-                &format!("UPDATE tasks SET state = ?2, pane_gen = ?3, updated_at = {NOW} WHERE id = ?1 AND state = ?4"),
-                params![row.id, st, gen(s), row.state],
-            )?;
             if let Some(step) = sent.unconfirmed {
                 eprintln!("skiff: task {} is blocked: {}. Its pane needs the person. Send it again with skiff ledger send {} --enter", row.uid, step.cause(), row.uid);
                 tell_blocked(db, row, s, step);

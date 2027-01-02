@@ -7,8 +7,13 @@ use crate::{AgentEdit, Group, HostFileScope, HostWho, InputOrigin, ProjectEdit, 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TaskTo {
-    /// A session of the Host's skiffd, by its full id.
-    Session { session: String },
+    /// A session of the Host's skiffd, by its full id, at the `generation`
+    /// the caller picked. The CLI sends to that session only.
+    Session {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        generation: Option<i64>,
+    },
     /// A project or fleet Skipper: a project, `project:NAME` or `fleet:NAME`.
     Skipper { scope: String },
     /// A pending task of the ledger, by uid, sent again (`skiff ledger send

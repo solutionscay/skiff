@@ -202,6 +202,12 @@ pub enum LedgerCmd {
         /// set refuses: nothing stops and nothing is sent.
         #[arg(long, value_name = "UIDS", value_delimiter = ',', requires = "replace")]
         confirmed: Vec<String>,
+        /// With --send: the pane's generation as the caller saw it. --pane
+        /// is then the session's full id, never a name or a prefix. A
+        /// session that is gone or restarted refuses: nothing is added,
+        /// stopped or sent.
+        #[arg(long, value_name = "N", requires = "send")]
+        expect_gen: Option<i64>,
         /// Print one JSON line last: uid, pane and generation of the row
         /// added, exit code, error and, for a refused check, its reason
         /// (held). Every other line goes to stderr.

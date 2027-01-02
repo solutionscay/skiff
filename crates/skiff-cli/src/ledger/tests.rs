@@ -1905,3 +1905,27 @@ fn a_second_send_to_a_pane_waits_for_the_first() {
     assert!(!super::sending(&file, "abc123456789").unwrap());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Send again never types a task the agent already took: a confirmed last
+/// attempt sets the row sent and sends nothing; an attempt that did not
+/// finish refuses. A refused attempt leaves the retry to the send.
+#[test]
+fn a_delivered_task_is_never_sent_again() {
+    use super::delivery::{end, start, Evidence};
+    let dir = scratch("settle");
+    let file = dir.join("ledger.db");
+    let mut db = open_at(&file).unwrap();
+    let (_, took, _, _) = insert(&mut db, &file, New { state: "pending".into(), ..task("took") }).unwrap();
+    let a = start(&db, &took, "send", "abc123456789", Some(1000), "took").unwrap();
+    end(&db, a, Evidence::TurnStarted).unwrap();
+    assert!(write::settle_last_send(&db, &one(&db, &took).unwrap()).unwrap());
+    assert_eq!(one(&db, &took).unwrap().state, "sent");
+    let (_, open, _, _) = insert(&mut db, &file, New { state: "pending".into(), ..task("open") }).unwrap();
+    start(&db, &open, "send", "abc123456789", Some(1000), "open").unwrap();
+    assert!(write::settle_last_send(&db, &one(&db, &open).unwrap()).is_err());
+    let (_, busy, _, _) = insert(&mut db, &file, New { state: "pending".into(), ..task("busy") }).unwrap();
+    let b = start(&db, &busy, "send", "abc123456789", Some(1000), "busy").unwrap();
+    end(&db, b, Evidence::Refused(4)).unwrap();
+    assert!(!write::settle_last_send(&db, &one(&db, &busy).unwrap()).unwrap());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
