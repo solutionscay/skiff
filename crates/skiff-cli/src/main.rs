@@ -74,7 +74,16 @@ async fn run(cli: Cli) -> Result<i32> {
         | Cmd::Skipper { cmd: Some(_), .. }
     ) {
         if let Ok(c) = Client::connect(&socket).await {
-            check_daemon(c).await?;
+            if let Err(e) = check_daemon(c).await {
+                // `ledger … --json` ends with its JSON line also here.
+                if let Cmd::Ledger { cmd, .. } = &cli.cmd {
+                    if ledger::json_mode(cmd) {
+                        ledger::lines_to_stderr();
+                        return Ok(ledger::json_end(None, Err(e)));
+                    }
+                }
+                return Err(e);
+            }
         }
     }
     match cli.cmd {

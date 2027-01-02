@@ -382,16 +382,37 @@ pub struct SendOpts {
 
 /// The live session `id`, exactly, with the generation `gen`: a restore
 /// reuses the id with a new start. Anything else refuses before an action.
+/// A refused check of the task or session the caller saw, with a reason
+/// for `--json`: `changed` (the task or its session is not as shown) or
+/// `held` (the pane holds other tasks). Nothing was stopped or sent.
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub reason: &'static str,
+    pub line: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.line)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+pub(super) fn refused(reason: &'static str, line: String) -> anyhow::Error {
+    anyhow::Error::new(Refusal { reason, line })
+}
+
 pub(super) fn live_session<'a>(all: &'a [SessionInfo], id: &str, generation: Option<i64>) -> Result<&'a SessionInfo> {
     let live = all.iter().find(|s| s.id == id && s.state != skiff_core::session::SessionState::Done);
     match live {
         Some(s) if generation.is_some() && gen(s) == generation => Ok(s),
-        Some(s) => bail!(
+        Some(s) => Err(refused("changed", format!(
             "session {id} restarted since the task was shown (generation {}, not {}). Nothing was stopped or sent",
             gen(s).map_or_else(|| "?".to_owned(), |g| g.to_string()),
             generation.map_or_else(|| "?".to_owned(), |g| g.to_string())
-        ),
-        None => bail!("session {id} is gone. Nothing was stopped or sent"),
+        ))),
+        None => Err(refused("changed", format!("session {id} is gone. Nothing was stopped or sent"))),
     }
 }
 
@@ -472,10 +493,10 @@ pub(super) fn check_free(held: &[Row], replace: bool) -> Result<()> {
         .map(|r| format!("task {}{} ({})", r.uid, r.title.as_deref().map(|t| format!(" \"{t}\"")).unwrap_or_default(), r.state))
         .collect();
     let first = &held[0].uid;
-    bail!(
+    Err(refused("held", format!(
         "the pane holds {}. Set it done first (skiff ledger update {first} --outcome O), or pass --replace to close it as interrupted. Nothing was sent",
         named.join(", ")
-    )
+    )))
 }
 
 /// Closes the tasks `held` as replaced or interrupted (`verb`), in one

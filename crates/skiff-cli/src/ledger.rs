@@ -130,32 +130,43 @@ pub(crate) fn say(line: &str) {
 
 /// The exit code: `send`'s for `send` and `add --send`, else 0.
 pub async fn run(socket: &Path, cmd: LedgerCmd, person: bool) -> Result<i32> {
-    let json = matches!(cmd, LedgerCmd::Add { json: true, .. } | LedgerCmd::Handoff { json: true, .. });
-    if !json {
+    if !json_mode(&cmd) {
         return run_adding(socket, cmd, person, &mut None).await;
     }
     // `--json`: stdout ends with one line for the client, from the row as
     // it was inserted. Session names and stop results go to stderr.
     lines_to_stderr();
     let mut inserted = None;
-    let (code, error) = match run_adding(socket, cmd, person, &mut inserted).await {
-        Ok(code) => (code, None),
-        Err(e) => {
-            eprintln!("skiff: {e:#}");
-            (1, Some(format!("{e:#}")))
-        }
-    };
-    println!("{}", added_doc(inserted.as_ref(), code, error.as_deref()));
-    Ok(code)
+    let result = run_adding(socket, cmd, person, &mut inserted).await;
+    Ok(json_end(inserted.as_ref(), result))
 }
 
-/// The `--json` line of `add` and `handoff`.
-fn added_doc(inserted: Option<&Inserted>, code: i32, error: Option<&str>) -> serde_json::Value {
+/// `add`, `handoff` or `send` with `--json`.
+pub(crate) fn json_mode(cmd: &LedgerCmd) -> bool {
+    matches!(cmd, LedgerCmd::Add { json: true, .. } | LedgerCmd::Handoff { json: true, .. } | LedgerCmd::Send { json: true, .. })
+}
+
+/// Ends a `--json` command: the error on stderr, as `main` prints it, and
+/// the JSON line on stdout. The exit code maps as in `main`: a full disk
+/// is [`FULL`], another error 1.
+pub(crate) fn json_end(inserted: Option<&Inserted>, result: Result<i32>) -> i32 {
+    let (code, error, reason) = match &result {
+        Ok(code) => (*code, None, None),
+        Err(e) => {
+            let (code, line) = match full(e) {
+                Some(full) => (FULL, full),
+                None => (1, format!("{e:#}")),
+            };
+            eprintln!("skiff: {line}");
+            (code, Some(line), e.chain().find_map(|c| c.downcast_ref::<write::Refusal>()).map(|r| r.reason))
+        }
+    };
     let (uid, pane, generation) = match inserted {
         Some(i) => (Some(i.uid.as_str()), i.pane.as_deref(), i.generation),
         None => (None, None, None),
     };
-    serde_json::json!({ "uid": uid, "pane": pane, "generation": generation, "code": code, "error": error })
+    println!("{}", serde_json::json!({ "uid": uid, "pane": pane, "generation": generation, "code": code, "error": error, "reason": reason }));
+    code
 }
 
 /// [`run`], and the uid of the row this call added, also when it fails

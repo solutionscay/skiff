@@ -49,8 +49,9 @@ pub fn held<'a>(rows: &'a [Row], pane: &str) -> Vec<&'a Row> {
 
 /// The CLI's arguments after `--socket S`, for a send of `to`. The task
 /// text goes on stdin. `replace` only for a session or a pending task, with
-/// `confirmed`: the uids the person chose to replace.
-pub fn send_args(to: &To, replace: bool, confirmed: &[String]) -> Vec<String> {
+/// `confirmed`: the uids the person chose to replace. `json`: the CLI takes
+/// `--json` (see [`takes_json`]).
+pub fn send_args(to: &To, replace: bool, confirmed: &[String], json: bool) -> Vec<String> {
     let mut args: Vec<String> = match to {
         To::Session(id) => ["ledger", "add", "--pane", id, "--task", "-", "--send", "--enter"]
             .map(str::to_owned)
@@ -70,8 +71,9 @@ pub fn send_args(to: &To, replace: bool, confirmed: &[String]) -> Vec<String> {
             args.push(format!("--confirmed={}", confirmed.join(",")));
         }
     }
-    if !matches!(to, To::Task { .. }) {
-        // The row's uid, pane and generation come back as one JSON line.
+    if json {
+        // The row's uid, pane and generation, and the reason of a refused
+        // check, come back as one JSON line.
         args.push("--json".into());
     }
     args.push("--person".into());
@@ -95,14 +97,10 @@ pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confi
     if bad_target || confirmed.iter().any(|u| u.is_empty() || u.contains([',', '-', ' '])) {
         return refused("the target is not valid");
     }
-    match run(cli, socket, &send_args(to, replace, confirmed), task) {
+    let json = takes_json(cli, to);
+    match run(cli, socket, &send_args(to, replace, confirmed, json), task) {
         Ok((code, out, err)) => {
-            let added = added_of(&out);
-            let mut r = report(code, &err, added.uid);
-            // The pane and generation the insert wrote. No snapshot (an
-            // older CLI): none, and Send again stays off.
-            r.pane = added.pane;
-            r.generation = added.generation;
+            let mut r = send_report(code, &out, &err);
             if let To::Task { uid, pane, generation } = to {
                 r.task.get_or_insert_with(|| uid.clone());
                 r.pane = Some(pane.clone());
@@ -170,6 +168,40 @@ fn refused(line: &str) -> TaskReport {
     TaskReport { error: Some(line.to_owned()), ..Default::default() }
 }
 
+/// The report of `ledger add`, `handoff` or `send`. Only the JSON line says
+/// why a check refused: no text of stderr does. A row this call added was
+/// not changed: a refused check of the shown task or session adds none.
+/// The pane and generation the insert wrote; none without JSON (an older
+/// CLI), and Send again stays off.
+fn send_report(code: i32, out: &str, err: &str) -> TaskReport {
+    let added = added_of(out);
+    let changed = added.reason.as_deref() == Some("changed") && added.uid.is_none();
+    let held = added.reason.as_deref() == Some("held");
+    let mut r = report(code, err, added.uid);
+    r.pane = added.pane;
+    r.generation = added.generation;
+    r.changed = changed;
+    r.held = held;
+    r
+}
+
+/// True when this CLI's `ledger add`, `handoff` or `send` takes `--json`:
+/// its help names it. An older CLI refuses an unknown flag before it reads
+/// the task, so the flag goes only where it is known.
+fn takes_json(cli: &Path, to: &To) -> bool {
+    let sub = match to {
+        To::Session(_) => "add",
+        To::Skipper(_) => "handoff",
+        To::Task { .. } => "send",
+    };
+    Command::new(cli)
+        .args(["ledger", sub, "--help"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim_start().starts_with("--json")))
+}
+
 /// The row `ledger add --json` or `handoff --json` added: the last
 /// stdout line, one JSON document. Without it, only the `uid` line counts:
 /// no pane and no generation.
@@ -178,6 +210,7 @@ struct Added {
     uid: Option<String>,
     pane: Option<String>,
     generation: Option<i64>,
+    reason: Option<String>,
 }
 
 fn added_of(out: &str) -> Added {
@@ -185,7 +218,7 @@ fn added_of(out: &str) -> Added {
         return Added { uid: line_of(out, "uid "), ..Added::default() };
     };
     let text = |k: &str| doc[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
-    Added { uid: text("uid"), pane: text("pane"), generation: doc["generation"].as_i64() }
+    Added { uid: text("uid"), pane: text("pane"), generation: doc["generation"].as_i64(), reason: text("reason") }
 }
 
 /// The value of the first stdout line that starts with `key`.
@@ -206,7 +239,7 @@ fn report(code: i32, err: &str, task: Option<String>) -> TaskReport {
         (_, None) => TaskDelivery::None,
     };
     let error = (!matches!(code, 0 | 8 | 11)).then(|| last_line(err).unwrap_or("the send failed").to_owned());
-    TaskReport { held: err.contains("the pane holds"), changed: err.contains("since it was shown") || err.contains("since the task was shown") || err.contains("is gone. Nothing was stopped"), task, delivery, error, ..Default::default() }
+    TaskReport { task, delivery, error, ..Default::default() }
 }
 
 fn last_line(err: &str) -> Option<&str> {
@@ -306,16 +339,16 @@ mod tests {
 
         let to = To::Session("p1".into());
         let confirmed = vec!["aa000001".to_owned(), "aa000002".to_owned()];
-        assert!(!send_args(&to, false, &confirmed).iter().any(|a| a.starts_with("--replace") || a.starts_with("--confirmed")));
-        let args = send_args(&to, true, &confirmed);
+        assert!(!send_args(&to, false, &confirmed, true).iter().any(|a| a.starts_with("--replace") || a.starts_with("--confirmed")));
+        let args = send_args(&to, true, &confirmed, true);
         assert!(args.contains(&"--replace".to_owned()));
         // Replace names every task the person saw, for the check under the pane lock.
         assert!(args.contains(&"--confirmed=aa000001,aa000002".to_owned()));
         // A hand-off never replaces.
-        assert!(!send_args(&To::Skipper("acme".into()), true, &confirmed).contains(&"--replace".to_owned()));
+        assert!(!send_args(&To::Skipper("acme".into()), true, &confirmed, true).contains(&"--replace".to_owned()));
 
         let held_line = "skiff: the pane holds bb000009 now, not the tasks confirmed (aa000001). Nothing was stopped or sent";
-        let r = report(1, held_line, None);
+        let r = send_report(1, "{\"uid\":null,\"reason\":\"held\"}\n", held_line);
         assert!(r.held && r.delivery == TaskDelivery::None && r.error.is_some());
         assert_eq!(report(4, "skiff: a turn is open", Some("cc000001".into())).delivery, TaskDelivery::Pending);
         assert_eq!(report(11, "", Some("cc000001".into())).delivery, TaskDelivery::Blocked);
@@ -327,11 +360,11 @@ mod tests {
     fn replace_needs_its_tasks_and_send_again_its_row() {
         let r = send(Path::new("/nonexistent/skiff"), Path::new("/nonexistent/sock"), &To::Session("p1".into()), "x", true, &[]);
         assert!(r.error.is_some() && r.delivery == TaskDelivery::None);
-        let args = send_args(&To::Task { uid: "aa000001".into(), pane: "p1".into(), generation: Some(3) }, false, &[]);
+        let args = send_args(&To::Task { uid: "aa000001".into(), pane: "p1".into(), generation: Some(3) }, false, &[], true);
         assert!(args.windows(2).any(|w| w == ["--expect-pane", "p1"]));
         assert!(args.contains(&"--expect-gen=3".to_owned()));
         assert!(args.windows(2).any(|w| w == ["--expect-task", "-"]));
-        let r = report(1, "skiff: task aa000001 changed since it was shown: it goes to p2", None);
+        let r = send_report(1, "{\"uid\":null,\"code\":1,\"reason\":\"changed\"}\n", "skiff: task aa000001 changed since it was shown: it goes to p2");
         assert!(r.changed);
     }
 
@@ -357,8 +390,22 @@ mod tests {
     #[test]
     fn a_session_name_never_becomes_the_snapshot() {
         let out = "pane x (ab12): the turn stopped (end: closed). The session runs.\ngeneration y (cd34): the session closed.\n{\"uid\":\"ee000001\",\"pane\":\"p9\",\"generation\":11,\"code\":0,\"error\":null}\n";
-        assert_eq!(added_of(out), Added { uid: Some("ee000001".into()), pane: Some("p9".into()), generation: Some(11) });
+        assert_eq!(added_of(out), Added { uid: Some("ee000001".into()), pane: Some("p9".into()), generation: Some(11), reason: None });
         let old = "id 4\nuid ee000001\nfolder /f\nresult /f/result.md\npane p9\ngeneration 11\n";
-        assert_eq!(added_of(old), Added { uid: Some("ee000001".into()), pane: None, generation: None });
+        assert_eq!(added_of(old), Added { uid: Some("ee000001".into()), ..Added::default() });
+    }
+
+    /// Words in stderr never clear a pending task: a ledger folder named
+    /// "since it was shown" is a path, not a refusal. Only the JSON reason of
+    /// a refused check is, and a row this call added was never changed.
+    #[test]
+    fn stderr_text_never_drops_the_pending_task() {
+        let err = "folder /x/since it was shown/is gone. Nothing was stopped/aa000001\nskiff: pane evil is busy. Skiff does not type into a working session.\n";
+        let out = "{\"uid\":\"aa000001\",\"pane\":\"p1\",\"generation\":3,\"code\":4,\"error\":null,\"reason\":null}\n";
+        let r = send_report(4, out, err);
+        assert!(!r.changed && !r.held);
+        assert_eq!((r.task.as_deref(), r.delivery, r.pane.as_deref(), r.generation), (Some("aa000001"), TaskDelivery::Pending, Some("p1"), Some(3)));
+        // An older CLI: no JSON, so no reason, whatever stderr says.
+        assert!(!send_report(1, "", err).changed);
     }
 }

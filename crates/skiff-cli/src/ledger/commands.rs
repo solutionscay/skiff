@@ -7,7 +7,7 @@ use super::{brief, delivery, evidence, flush};
 use super::schema::{open, open_at, NOW};
 use super::write::{
     absolute, add_state, age, check_free, check_scope, check_writer, close, holders, folder_size, insert,
-    kind_word, live_session, message, pane_lock, unsendable, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
+    kind_word, live_session, message, refused, pane_lock, unsendable, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
     Caller, New, Scope, SendOpts,
 };
 use crate::{print, resolve, LedgerCmd};
@@ -107,7 +107,7 @@ fn confirmed_match(mut now: Vec<&str>, confirmed: &[String]) -> Result<()> {
     asked.dedup();
     if now != asked {
         let list = if now.is_empty() { "no task".to_owned() } else { now.join(", ") };
-        bail!("the pane holds {list} now, not the tasks confirmed ({}). Nothing was stopped or sent", asked.join(", "));
+        return Err(refused("held", format!("the pane holds {list} now, not the tasks confirmed ({}). Nothing was stopped or sent", asked.join(", "))));
     }
     Ok(())
 }
@@ -130,12 +130,12 @@ pub(super) fn expected_match(row: &skiff_client::ledger::Row, e: &Expected) -> R
     }
     let first = row.task.lines().next().unwrap_or_default();
     let first: String = first.chars().take(60).collect();
-    bail!(
+    Err(refused("changed", format!(
         "task {} changed since it was shown: it goes to {} (generation {}) with \"{first}\". Nothing was stopped or sent",
         row.uid,
         row.pane_id.as_deref().unwrap_or("no pane"),
         row.pane_gen.map_or_else(|| "?".to_owned(), |g| g.to_string())
-    )
+    )))
 }
 
 /// The file in a hand-off's folder that says its new Skipper has not had
@@ -382,7 +382,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 }
             }
         }
-        LedgerCmd::Send { id, text, enter, shell, replace, confirmed, expect_pane, expect_gen, expect_task } => {
+        LedgerCmd::Send { id, text, enter, shell, replace, confirmed, expect_pane, expect_gen, expect_task, json: _ } => {
             let file = path()?;
             let mut db = open()?;
             let caller = check_writer(socket, &db, person).await?;

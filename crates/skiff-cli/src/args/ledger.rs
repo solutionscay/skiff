@@ -203,7 +203,8 @@ pub enum LedgerCmd {
         #[arg(long, value_name = "UIDS", value_delimiter = ',', requires = "replace")]
         confirmed: Vec<String>,
         /// Print one JSON line last: uid, pane and generation of the row
-        /// added, exit code and error. Every other line goes to stderr.
+        /// added, exit code, error and, for a refused check, its reason
+        /// (held). Every other line goes to stderr.
         #[arg(long)]
         json: bool,
     },
@@ -235,7 +236,8 @@ pub enum LedgerCmd {
         #[arg(long)]
         no_brief: bool,
         /// Print one JSON line last: uid, pane and generation of the row
-        /// added, exit code and error. Every other line goes to stderr.
+        /// added, exit code, error and, for a refused check, its reason
+        /// (held). Every other line goes to stderr.
         #[arg(long)]
         json: bool,
     },
@@ -273,6 +275,10 @@ pub enum LedgerCmd {
         /// stdin with `-`.
         #[arg(long, value_name = "TEXT", requires = "expect_pane")]
         expect_task: Option<String>,
+        /// Print one JSON line last: exit code, error and, for a refused
+        /// check, its reason (changed, held). Every other line goes to stderr.
+        #[arg(long)]
+        json: bool,
     },
     /// Change a task. Only the given fields change. With no field it exits 1
     /// and changes nothing. A new pane, or the state
