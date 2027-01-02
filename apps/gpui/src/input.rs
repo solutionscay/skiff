@@ -557,28 +557,30 @@ impl Workspace {
     /// Ctrl+Alt+Shift+Arrow uses the same rectangles as the renderer.
     /// A resized pane can have a nearer diagonal than its actual neighbor.
     fn focus_beside(&mut self, key: &str, window: &Window) {
+        if let Some(id) = self.pane_beside(key, window) {
+            self.focus_pane_key(&id);
+        }
+    }
+
+    /// The pane on that side of the focused pane, by its place on screen.
+    pub(crate) fn pane_beside(&self, key: &str, window: &Window) -> Option<String> {
         if self.hosts.down
             || self.hosts.background
             || self.peek_on()
             || self.maximized.is_some()
             || self.current_skipper_group().is_some() && !self.skipper_head_shown()
         {
-            return;
+            return None;
         }
-        let Some(layout) = self
+        let layout = self
             .shown_group()
             .map(|g| g.layout.clone())
             .or_else(|| self.skipper_group_layout())
-            .or_else(|| self.ledger_split())
-        else {
-            return;
-        };
-        let Some(active) = self.active.as_deref() else {
-            return;
-        };
+            .or_else(|| self.ledger_split())?;
+        let active = self.active.as_deref()?;
         let area = self.pane_bounds(window);
         let rect = |id: &str| crate::drag::region_bounds(&layout, id, area).map(|(_, r)| r);
-        let Some(origin) = rect(active) else { return };
+        let origin = rect(active)?;
         let horizontal = matches!(key, "left" | "right");
         let next = layout
             .sessions()
@@ -610,9 +612,7 @@ impl Workspace {
                     .then_some(((gap, -overlap, offset), id))
             })
             .min_by_key(|(rank, _)| *rank);
-        if let Some((_, id)) = next {
-            self.focus_pane_key(&id);
-        }
+        next.map(|(_, id)| id)
     }
 
     /// A head or a stopped Skipper has no terminal of its own.
@@ -891,9 +891,10 @@ impl Workspace {
         {
             return cx.notify();
         }
-        // Ctrl+Shift+Left and Right: one region, list, panes, Ledger.
+        // Ctrl+Shift+Left and Right: the pane on that side, else one region:
+        // list, panes, Ledger.
         if matches!(key, "left" | "right") {
-            self.region_move(key == "right");
+            self.region_move(key == "right", window);
             return cx.notify();
         }
         if self.ledger_app_key(key, window, cx) {

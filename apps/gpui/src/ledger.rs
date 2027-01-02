@@ -1195,6 +1195,7 @@ impl Workspace {
             self.ledger.ours = None;
         }
         self.work_settle();
+        self.work_land(cx);
         self.read_project_counts(cx);
         self.settle_tab();
         self.sync_worktree_field();
@@ -2298,9 +2299,14 @@ impl Workspace {
         if !self.ledger_shown() {
             return false;
         }
+        // Ctrl+Shift+Up and Down: the previous or next view of the rail.
+        if self.keys == Keys::Ledger && matches!(key, "down" | "up") {
+            self.ledger_step_view(key == "up", cx);
+            return true;
+        }
         if self.keys == Keys::Ledger && self.ledger.tab.work() {
             match key {
-                "down" | "up" | "enter" => {
+                "enter" => {
                     self.ledger.stop = None;
                     let _ = self.work_key(key, false, cx);
                 }
@@ -2310,7 +2316,6 @@ impl Workspace {
         }
         if self.keys == Keys::Ledger {
             match key {
-                "down" | "up" => self.ledger_step(key == "up"),
                 "m" if self.ledger.tab == Tab::Schedules => self.series_menu_key(window),
                 // Ctrl+Shift+Enter opens the lit row, as Enter does. No pane to maximize from here.
                 "enter" => self.ledger_open_lit(cx),
@@ -2322,6 +2327,27 @@ impl Workspace {
         key == "w"
             && !self.peek_on()
             && self.active.clone().is_some_and(|active| self.ledger_close_pane(&active))
+    }
+
+    /// The view before or after the one on screen, in rail order, round. On
+    /// the rail the keys stay on the rail; else they go to the new view.
+    fn ledger_step_view(&mut self, up: bool, cx: &mut Context<Self>) {
+        let tabs = self.rail_tabs();
+        let Some(to) = step_view(&tabs, self.ledger.tab, up) else {
+            return;
+        };
+        let rail = self.ledger.stop.and_then(Tab::of_stop).is_some();
+        // A Changes or Files view lights its own first row, not the old view's.
+        self.ledger.work.lit = None;
+        self.ledger.work.drawn.set(None);
+        self.open_work(to, cx);
+        if rail {
+            self.ledger.stop = Some(self.ledger.tab.stop());
+        } else if self.ledger.tab.work() {
+            self.ledger.stop = None;
+            self.ledger.work.land = true;
+            self.work_land(cx);
+        }
     }
 
     /// Every schedule of the Host, whatever pane has the focus, grouped by
@@ -2435,4 +2461,12 @@ mod watch_tests {
         screen.feed(b"\x1b[?1000h\x1b[?1006h", None);
         assert!(screen.scroll(&wheel, false).unwrap().starts_with(b"\x1b[<64;"));
     }
+}
+
+/// The view before or after `on` among the views of the rail, round. None
+/// when no other view can show.
+fn step_view(tabs: &[Tab], on: Tab, up: bool) -> Option<Tab> {
+    let n = tabs.len();
+    let at = tabs.iter().position(|t| *t == on)?;
+    (n > 1).then(|| tabs[if up { (at + n - 1) % n } else { (at + 1) % n }])
 }

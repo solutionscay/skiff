@@ -43,6 +43,10 @@ pub struct Work {
     pub target: Option<WorkTarget>,
     /// The row keys in the order the list last drew, and the folders that fold.
     pub rows: RefCell<Vec<String>>,
+    /// The view `rows` was drawn for.
+    pub drawn: std::cell::Cell<Option<Tab>>,
+    /// Light the first row once the new view has drawn its rows.
+    pub land: bool,
     pub foldable: RefCell<HashSet<String>>,
     pub scroll: ScrollHandle,
     /// A remote Host's diff text for the preview of this generation.
@@ -309,6 +313,25 @@ impl Workspace {
             self.start_preview(Some(key.to_owned()), false, false, cx);
         } else if self.peek.as_ref().is_some_and(|p| is_work_key(&p.key)) {
             self.end_preview();
+        }
+    }
+
+    /// A view that Ctrl+Shift+Up or Down showed lights its first row: now
+    /// when its rows are ready, else at the frame that draws them.
+    pub(crate) fn work_land(&mut self, cx: &mut Context<Self>) {
+        if !self.ledger.work.land {
+            return;
+        }
+        if self.keys != Keys::Ledger || !self.ledger.tab.work() || self.ledger.stop.is_some() {
+            self.ledger.work.land = false;
+            return;
+        }
+        if self.ledger.work.drawn.get() != Some(self.ledger.tab) {
+            let _ = self.work_rows(cx);
+        }
+        if !self.ledger.work.rows.borrow().is_empty() {
+            self.ledger.work.land = false;
+            self.work_first();
         }
     }
 
@@ -630,6 +653,7 @@ impl Workspace {
     /// The list of the Changes or Files view, with a note when it has no rows.
     pub(crate) fn work_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.ledger.work.rows.borrow_mut().clear();
+        self.ledger.work.drawn.set(Some(self.ledger.tab));
         self.ledger.work.foldable.borrow_mut().clear();
         let Some(w) = self.ledger.work.target.clone() else {
             return vec![self.ledger_note(i18n::local(
