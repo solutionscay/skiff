@@ -130,6 +130,28 @@ pub(super) fn expected_match(row: &skiff_client::ledger::Row, e: &Expected) -> R
     )
 }
 
+/// The live session of `e.pane`, by its exact id, must have the expected
+/// generation: a restore reuses the id with a new start.
+async fn live_match(socket: &Path, e: &Expected) -> Result<()> {
+    let c = crate::connect(socket).await?;
+    let all = c.list_sessions().await?;
+    live_session_match(&all, e)
+}
+
+pub(super) fn live_session_match(all: &[skiff_core::session::SessionInfo], e: &Expected) -> Result<()> {
+    let live = all.iter().find(|s| s.id == e.pane && s.state != skiff_core::session::SessionState::Done);
+    match live {
+        Some(s) if e.gen.is_some() && gen(s) == e.gen => Ok(()),
+        Some(s) => bail!(
+            "session {} restarted since the task was shown (generation {}, not {}). Nothing was stopped or sent",
+            e.pane,
+            gen(s).map_or_else(|| "?".to_owned(), |g| g.to_string()),
+            e.gen.map_or_else(|| "?".to_owned(), |g| g.to_string())
+        ),
+        None => bail!("session {} is gone. Nothing was stopped or sent", e.pane),
+    }
+}
+
 /// The file in a hand-off's folder that says its new Skipper has not had
 /// its first message yet. It holds that Skipper's session id.
 const FIRST_OWED: &str = ".first-message";
@@ -141,14 +163,19 @@ fn first_owed_file(row: &skiff_client::ledger::Row) -> Option<std::path::PathBuf
 fn first_message_owed(row: &skiff_client::ledger::Row, session: &str) {
     if let Some(f) = first_owed_file(row) {
         if let Err(e) = std::fs::write(&f, session) {
-            eprintln!("skiff: cannot write {}: {e}", f.display());
+            eprintln!("skiff: cannot write {}: {e}. If this hand-off is sent again, tell its Skipper to read its Skipper file", f.display());
         }
     }
 }
 
 fn first_message_sent(row: &skiff_client::ledger::Row) {
     if let Some(f) = first_owed_file(row) {
-        let _ = std::fs::remove_file(f);
+        match std::fs::remove_file(&f) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("skiff: cannot remove {}: {e}. Its Skipper will get its first message again", f.display());
+            }
+            _ => {}
+        }
     }
 }
 
@@ -156,7 +183,12 @@ fn first_message_sent(row: &skiff_client::ledger::Row) {
 /// is the session that started for it, and its instructions never went in.
 fn first_message_due(row: &skiff_client::ledger::Row) -> Result<Option<String>> {
     let Some(f) = first_owed_file(row) else { return Ok(None) };
-    let Ok(session) = std::fs::read_to_string(&f) else { return Ok(None) };
+    let session = match std::fs::read_to_string(&f) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // Not known whether its Skipper had its instructions: refuse, do not guess.
+        Err(e) => bail!("cannot read {}: {e}. Nothing was sent", f.display()),
+    };
     if row.pane_id.as_deref() != Some(session.trim()) {
         return Ok(None);
     }
@@ -323,7 +355,9 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 super::say(&format!("started the {name} Skipper"));
             }
             let code = send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false }).await?;
-            if ps.created && matches!(code, 0 | 8 | 11) {
+            // Only a confirmed send (0) delivered the instructions. On 8 or
+            // 11 the text may sit in the box or was never submitted.
+            if ps.created && code == 0 {
                 first_message_sent(&row);
             }
             return Ok(code);
@@ -354,7 +388,10 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             let row = one(&db, &id)?;
             caller.check(&row)?;
             let expected = match expect_pane {
-                Some(pane) => Some(Expected { pane, gen: expect_gen, task: expect_task.map(task_text).transpose()? }),
+                Some(pane) => {
+                    let Some(gen) = expect_gen else { bail!("--expect-pane needs --expect-gen: the session's start. Nothing was sent") };
+                    Some(Expected { pane, gen: Some(gen), task: expect_task.map(task_text).transpose()? })
+                }
                 None => None,
             };
             // A hand-off goes to a Skipper, which holds many. A task's pane
@@ -375,8 +412,16 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             };
             check_free(&held, replace)?;
             check_confirmed(&held, &confirmed)?;
+            // The live session, from skiffd: the pane id and the start the caller saw.
+            if let Some(e) = &expected {
+                live_match(socket, e).await?;
+            }
             if let Some(code) = stop_for_replace(&mut db, socket, row.pane_id.as_deref(), &held, Some(&row), shell).await? {
                 return Ok(code);
+            }
+            // Again right before the text goes in: a stop or a restore can come between.
+            if let Some(e) = &expected {
+                live_match(socket, e).await?;
             }
             // A new Skipper whose first message did not go in gets it now, before the hand-off.
             let first = if row.is_handoff() && text.is_empty() { first_message_due(&row)? } else { None };
@@ -385,7 +430,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 None => text,
             };
             let code = send_row(socket, &db, &row, SendOpts { text, enter, shell }).await?;
-            if first.is_some() && matches!(code, 0 | 8 | 11) {
+            if first.is_some() && code == 0 {
                 first_message_sent(&row);
             }
             return replaced(&mut db, &held, code);
@@ -717,6 +762,30 @@ mod expected_tests {
         let mut r = crate::watch::tests::row(1, "aa000001", pane, "pending", Some(gen));
         r.task = task.into();
         r
+    }
+
+    fn live(id: &str, started_at: u64) -> skiff_core::session::SessionInfo {
+        let mut s: skiff_core::session::SessionInfo = serde_json::from_value(serde_json::json!({
+            "id": id, "label": id, "role": "agent", "cwd": "/", "command": "claude", "args": [],
+            "state": "idle", "cols": 80, "rows": 24, "pid": null, "exit_code": null, "unread": false,
+        }))
+        .expect("a session");
+        s.started_at = started_at;
+        s
+    }
+
+    /// Send again goes only to the live session the caller saw: the same
+    /// id started at the same time. A restore reuses the id with a new
+    /// start; a ledger row that still names the old start does not count.
+    #[test]
+    fn send_again_needs_the_live_session_it_saw() {
+        let e = Expected { pane: "p1".into(), gen: Some(3), task: None };
+        assert!(super::live_session_match(&[live("p1", 3)], &e).is_ok());
+        assert!(super::live_session_match(&[live("p1", 4)], &e).is_err());
+        assert!(super::live_session_match(&[live("p10", 3)], &e).is_err());
+        assert!(super::live_session_match(&[], &e).is_err());
+        let no_gen = Expected { pane: "p1".into(), gen: None, task: None };
+        assert!(super::live_session_match(&[live("p1", 3)], &no_gen).is_err());
     }
 
     /// Send again goes only to the pane, generation and text the dialog

@@ -495,25 +495,40 @@ pub const TASK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30
 /// A lost reply or a slow one is asked again by the same `op`, never sent
 /// again as a new one: the Host runs each `op` once. `Err(TimedOut)` after
 /// [`TASK_DEADLINE`]: the result is not known, and a retry must use the same op.
-pub async fn task_run(c: &HostConnection, request: Request) -> Result<skiff_host_api::TaskReport, Error> {
+pub async fn task_run(c: &HostConnection, request: Request) -> TaskPoll {
     let op = match &request {
         Request::TaskSend { op, .. } | Request::TaskStart { op, .. } => op.clone(),
-        _ => return Err(Error::Invalid { message: "not a task request".into() }),
+        _ => return TaskPoll::Refused(Error::Invalid { message: "not a task request".into() }),
     };
     task_poll(c, &op, Some(request)).await
 }
 
 /// The result of the operation `op`, asked only by `task_status`: after an
-/// unknown result, the request never goes again. A Host that no longer
-/// knows `op` answers a report with `lost`: the result stays unknown.
-pub async fn task_status(c: &HostConnection, op: &str) -> Result<skiff_host_api::TaskReport, Error> {
+/// unknown result, the request never goes again.
+pub async fn task_status(c: &HostConnection, op: &str) -> TaskPoll {
     task_poll(c, op, None).await
 }
 
-async fn task_poll(c: &HostConnection, op: &str, mut request: Option<Request>) -> Result<skiff_host_api::TaskReport, Error> {
+/// How a send or a start on the Host ended, for the client.
+#[derive(Debug)]
+pub enum TaskPoll {
+    /// The Host's report.
+    Report(skiff_host_api::TaskReport),
+    /// The Host refused the first submission: nothing started. A new
+    /// submission is a new send.
+    Refused(Error),
+    /// No report came: the operation may still run. Only its state may be
+    /// asked, by the same id.
+    Unknown(Error),
+    /// The Host no longer knows the operation: its result is not known.
+    Lost,
+}
+
+async fn task_poll(c: &HostConnection, op: &str, mut request: Option<Request>) -> TaskPoll {
     let until = tokio::time::Instant::now() + TASK_DEADLINE;
+    let mut last = Error::TimedOut;
     loop {
-        let asked_status = request.is_none();
+        let first = request.is_some();
         let step = match request.take() {
             Some(r) => c.request(r).await,
             None => c.request(Request::TaskStatus { op: op.to_owned() }).await,
@@ -521,20 +536,21 @@ async fn task_poll(c: &HostConnection, op: &str, mut request: Option<Request>) -
         match step {
             Ok(Response::TaskOp { op: state }) => {
                 if let Some(report) = state.report {
-                    return Ok(report);
+                    return TaskPoll::Report(report);
                 }
             }
             Ok(_) => unreachable!("checked by Request::accepts"),
-            Err(Error::NotFound { .. }) if asked_status => {
-                return Ok(skiff_host_api::TaskReport { lost: true, ..Default::default() });
-            }
-            // No answer: the Host may have started it. From here on only
-            // its state is asked. A busy Host started nothing: that is an error.
-            Err(Error::TimedOut | Error::TransportLost) => {}
-            Err(e) => return Err(e),
+            Err(Error::NotFound { .. }) if !first => return TaskPoll::Lost,
+            // No answer to the submission: the Host may have started it.
+            // From here on only its state is asked.
+            Err(e @ (Error::TimedOut | Error::TransportLost)) if first => last = e,
+            // Any other answer to the submission: the Host started nothing.
+            Err(e) if first => return TaskPoll::Refused(e),
+            // A status read that failed or found the Host busy: ask again, by the same id.
+            Err(e) => last = e,
         }
         if tokio::time::Instant::now() >= until {
-            return Err(Error::TimedOut);
+            return TaskPoll::Unknown(last);
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }

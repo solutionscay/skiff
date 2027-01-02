@@ -139,9 +139,14 @@ pub(super) async fn answer(request: Request) -> Result<Response, Error> {
 mod tests {
     use super::*;
 
+    /// The tests share the Host's one operation table and its eight slots:
+    /// one at a time.
+    static TABLE: Mutex<()> = Mutex::new(());
+
     /// A repeat of a known operation starts nothing and answers its state.
     #[test]
     fn an_operation_runs_once() {
+        let _one = TABLE.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(Claim::New(p)) = claim("op-once-1") else { panic!("new") };
         assert!(matches!(claim("op-once-1"), Ok(Claim::Known)));
         assert_eq!(state("op-once-1").unwrap().report, None);
@@ -155,6 +160,7 @@ mod tests {
     /// whose work never ran still ends with a report.
     #[test]
     fn running_sends_are_bounded_and_always_end() {
+        let _one = TABLE.lock().unwrap_or_else(|e| e.into_inner());
         let permits: Vec<Permit> = (0..MAX_ACTIVE)
             .filter_map(|i| match claim(&format!("op-busy-{i}")) {
                 Ok(Claim::New(p)) => Some(p),

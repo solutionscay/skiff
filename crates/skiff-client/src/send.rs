@@ -97,7 +97,7 @@ pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confi
             if let To::Task { uid, .. } = to {
                 r.task.get_or_insert_with(|| uid.clone());
             }
-            r
+            with_row(r)
         }
         Err(e) => refused(&e),
     }
@@ -127,7 +127,20 @@ pub fn start(cli: &Path, socket: &Path, cwd: &Path, kind: &str, task: Option<&st
             _ => refused(last_line(&err).unwrap_or("skiff new failed")),
         };
     }
-    start_report(code, &out, &err)
+    with_row(start_report(code, &out, &err))
+}
+
+/// The task row's pane and generation, read by its uid from the ledger
+/// here, where the CLI wrote it. A row that cannot be read leaves them out:
+/// a retry then waits until the recipient can be checked.
+fn with_row(mut r: TaskReport) -> TaskReport {
+    let Some(uid) = r.task.clone() else { return r };
+    let row = crate::ledger::path().ok().and_then(|f| crate::ledger::by_uid(&f, &uid).ok().flatten());
+    if let Some(row) = row {
+        r.pane = row.pane_id;
+        r.generation = row.pane_gen;
+    }
+    r
 }
 
 /// The report of `new --task --json`: one document on stdout.
@@ -175,7 +188,7 @@ fn report(code: i32, err: &str, task: Option<String>) -> TaskReport {
         (_, None) => TaskDelivery::None,
     };
     let error = (!matches!(code, 0 | 8 | 11)).then(|| last_line(err).unwrap_or("the send failed").to_owned());
-    TaskReport { held: err.contains("the pane holds"), changed: err.contains("changed since it was shown"), task, delivery, error, ..Default::default() }
+    TaskReport { held: err.contains("the pane holds"), changed: err.contains("since it was shown") || err.contains("since the task was shown") || err.contains("is gone. Nothing was stopped"), task, delivery, error, ..Default::default() }
 }
 
 fn last_line(err: &str) -> Option<&str> {

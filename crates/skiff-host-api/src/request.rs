@@ -59,9 +59,12 @@ pub struct TaskReport {
     /// generation or text. Nothing was stopped or sent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed: bool,
-    /// The Host no longer knows the operation: its result is not known.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub lost: bool,
+    /// The pane of `task` and its generation, as the ledger row holds them:
+    /// a retry goes only to that session, started at that time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<i64>,
 }
 
 /// An operation of `task_send`, by the id the client gave it.

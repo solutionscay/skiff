@@ -37,6 +37,8 @@ const PROJECT_STOP: &str = "task.project.stop";
 const TYPE_STOP: &str = "task.type.stop";
 /// The foot's second button: Replace its task.
 const REPLACE: &str = "dialog.replace";
+/// After a lost start: Start another session.
+const START_AGAIN: &str = "dialog.start-again";
 
 /// The picker fields of the two dialogs.
 pub fn picks(field: &str) -> bool {
@@ -95,8 +97,49 @@ pub struct Dialog {
     op: Option<String>,
     /// The last Host send got no answer: the next Send only asks its state.
     uncertain: bool,
-    /// When the last send started, for a lost one: sessions after it.
-    sent_at: u64,
+    /// The Host lost a start: To is empty until the person picks its
+    /// session, or starts another with these values.
+    lost_new: Option<NewValues>,
+}
+
+/// A New session draft's values, kept for Start another session.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct NewValues {
+    project: String,
+    worktree: PathBuf,
+    kind: String,
+}
+
+/// How a poll ended, as the dialog reads it.
+enum Outcome {
+    Report(TaskReport),
+    /// A definite error: nothing runs, the next Send is a new send.
+    Refused(String),
+    /// No report: the operation may run; only its state may be asked.
+    Unknown(String),
+    Lost,
+}
+
+fn outcome_of(poll: data::TaskPoll) -> Outcome {
+    match poll {
+        data::TaskPoll::Report(r) => Outcome::Report(r),
+        data::TaskPoll::Refused(e) => Outcome::Refused(host_line(&e)),
+        data::TaskPoll::Unknown(_) => Outcome::Unknown(tr("gpui.taskUnknown").to_owned()),
+        data::TaskPoll::Lost => Outcome::Lost,
+    }
+}
+
+/// The dialog after the Host lost a send. A lost start picks no session:
+/// To is empty, and the person picks the session it made or starts another.
+/// A lost send keeps its recipient.
+fn after_lost(mode: &Mode) -> (Mode, Option<NewValues>) {
+    match mode {
+        Mode::New { project, worktree, kind } => (
+            Mode::Send { to: None },
+            Some(NewValues { project: project.clone(), worktree: worktree.clone(), kind: kind.clone() }),
+        ),
+        Mode::Send { to } => (Mode::Send { to: to.clone() }, None),
+    }
 }
 
 /// A task row the last send made, not delivered, as the dialog shows it:
@@ -253,7 +296,7 @@ impl Workspace {
             self.input_set(key, "", false);
         }
         self.input_set(K_TEXT, "", true);
-        self.task_dialog = Some(Dialog { mode, error: None, busy: false, refocus: None, pending: None, op: None, uncertain: false, sent_at: 0 });
+        self.task_dialog = Some(Dialog { mode, error: None, busy: false, refocus: None, pending: None, op: None, uncertain: false, lost_new: None });
         // The task types come with the schedules' read.
         self.load_schedules(cx);
         self.input_focus = Some(K_TEXT.to_owned());
@@ -309,8 +352,25 @@ impl Workspace {
             return Some(Fault { line, held: Vec::new() });
         }
         let d = self.task_dialog.as_ref()?;
+        if let Some(p) = &d.pending
+            && let Some(line) = self.pending_fault(p)
+        {
+            return Some(Fault { line, held: Vec::new() });
+        }
         let Mode::Send { to: Some(Target::Session(id)) } = &d.mode else { return None };
         self.session_fault(id, d.pending.as_ref().map(|p| p.uid.as_str()))
+    }
+
+    /// Send again goes only to the session the row names, started when the
+    /// row was added. Until the session list shows that session, or when it
+    /// shows another start, Send again is off.
+    fn pending_fault(&self, p: &Pending) -> Option<String> {
+        let live = self.screens.iter().map(|s| &s.info).find(|s| !p.pane.is_empty() && s.id == p.pane);
+        match (live, p.generation) {
+            (Some(s), Some(g)) if skiff_client::ledger::r#gen(s) == Some(g) => None,
+            (Some(s), Some(_)) => Some(i18n::arg("gpui.taskRestarted", "name", self.card_name(s))),
+            _ => Some(tr("gpui.taskVerifying").to_owned()),
+        }
     }
 
     fn session_fault(&self, id: &str, pending: Option<&str>) -> Option<Fault> {
@@ -610,12 +670,9 @@ impl Workspace {
             }
             self.bg(
                 cx,
-                move || match rt.block_on(data::task_status(&c, &op)) {
-                    Ok(report) => (report, true),
-                    Err(e) => (TaskReport { error: Some(host_line(&e)), ..Default::default() }, false),
-                },
-                |this, (report, known): (TaskReport, bool), cx| {
-                    this.task_done(report, known);
+                move || outcome_of(rt.block_on(data::task_status(&c, &op))),
+                |this, outcome: Outcome, cx| {
+                    this.task_outcome(outcome);
                     cx.notify();
                 },
             );
@@ -645,96 +702,98 @@ impl Workspace {
         };
         let socket = PathBuf::from(&self.socket);
         let rt = self.rt.clone();
-        let now = skiff_core::session::now_ms();
         let Some(d) = &mut self.task_dialog else { return };
         d.busy = true;
         d.error = None;
-        d.sent_at = now;
         let op = conn.is_some().then(|| d.op.get_or_insert_with(new_op).clone());
         self.bg(
             cx,
             move || match (conn, op) {
-                (Some(c), Some(op)) => match rt.block_on(data::task_run(&c, host_request(op, work))) {
-                    Ok(report) => (report, true),
-                    // No answer: the result is not known. The op stays, and
-                    // the next Send asks its state.
-                    Err(e) => {
-                        let known = !matches!(e, Error::TimedOut | Error::TransportLost);
-                        (TaskReport { error: Some(host_line(&e)), ..Default::default() }, known)
-                    }
-                },
-                _ => (run_local(&socket, work), true),
+                (Some(c), Some(op)) => outcome_of(rt.block_on(data::task_run(&c, host_request(op, work)))),
+                _ => Outcome::Report(run_local(&socket, work)),
             },
-            |this, (report, known): (TaskReport, bool), cx| {
-                this.task_done(report, known);
+            |this, outcome: Outcome, cx| {
+                this.task_outcome(outcome);
                 cx.notify();
             },
         );
     }
 
-    /// The Host lost a send: a session that started in the draft's worktree
-    /// since the send is the one it made. `None`: no sign of it.
-    fn task_reconcile(&self) -> Option<String> {
-        let d = self.task_dialog.as_ref()?;
-        let Mode::New { worktree, .. } = &d.mode else { return None };
-        self.screens
-            .iter()
-            .map(|s| &s.info)
-            .filter(|s| s.started_at >= d.sent_at && s.cwd == *worktree)
-            .max_by_key(|s| s.started_at)
-            .map(|s| s.id.clone())
+    /// How a Host send ended. Only a report or a refusal of the first
+    /// submission is known: the op goes. An unknown end keeps the op, and
+    /// the next Send asks only its state.
+    fn task_outcome(&mut self, outcome: Outcome) {
+        let Some(d) = &mut self.task_dialog else { return };
+        d.busy = false;
+        match outcome {
+            Outcome::Report(r) => {
+                d.op = None;
+                d.uncertain = false;
+                self.task_done(r);
+            }
+            Outcome::Refused(line) => {
+                d.op = None;
+                d.uncertain = false;
+                d.error = Some(line);
+            }
+            Outcome::Unknown(line) => {
+                d.uncertain = true;
+                d.error = Some(line);
+            }
+            Outcome::Lost => {
+                let (mode, lost_new) = after_lost(&d.mode);
+                d.error = Some(tr(if lost_new.is_some() { "gpui.taskLostStart" } else { "gpui.taskLost" }).to_owned());
+                d.mode = mode;
+                d.lost_new = lost_new;
+                d.op = None;
+                d.uncertain = false;
+                d.pending = None;
+            }
+        }
+    }
+
+    /// Start another session: back to the lost start's values, as a new send.
+    fn task_start_again(&mut self) {
+        let Some(d) = &mut self.task_dialog else { return };
+        let Some(v) = d.lost_new.take() else { return };
+        d.mode = Mode::New { project: v.project, worktree: v.worktree, kind: v.kind };
+        d.error = None;
+        d.op = None;
     }
 
     /// A send or a start ended. What it made is kept: a session it started
     /// opens, a task row that waits is sent again by the next Send, and the
     /// draft stays while nothing went in.
-    fn task_done(&mut self, mut report: TaskReport, known: bool) {
-        let Some(d) = &mut self.task_dialog else { return };
-        d.busy = false;
-        d.uncertain = !known;
-        if known {
-            d.op = None;
-        }
-        if report.lost {
-            // The result is not known. The session list says what it made.
-            match self.task_reconcile() {
-                Some(id) => report = TaskReport { session: Some(id), error: Some(tr("gpui.taskLostFound").to_owned()), ..Default::default() },
-                None => report.error = Some(tr("gpui.taskLost").to_owned()),
-            }
-        }
+    fn task_done(&mut self, report: TaskReport) {
+        let Some(d) = &self.task_dialog else { return };
         let delivered = matches!(report.delivery, TaskDelivery::Sent | TaskDelivery::Blocked) && report.error.is_none();
         let started = report.session.clone();
+        let plain_start = matches!(d.mode, Mode::New { .. }) && started.is_some() && report.task.is_none() && report.error.is_none();
         if let Some(id) = &started {
             self.task_show = Some(id.clone());
         }
-        let text = self.input_text(K_TEXT).trim().to_owned();
-        let Some(d) = &self.task_dialog else { return };
-        let plain_start = matches!(d.mode, Mode::New { .. }) && started.is_some() && report.task.is_none() && report.error.is_none();
         if delivered || plain_start {
             self.close_task_dialog();
             self.task_show_new();
             return;
         }
-        // Where a waiting row goes now, as the dialog shows it.
-        let pane = started.clone().or_else(|| match &d.mode {
-            Mode::Send { to: Some(Target::Session(id)) } => Some(id.clone()),
-            Mode::Send { to: Some(Target::Skipper(key)) } => self.skipper_of(key).map(|i| self.screens[i].info.id.clone()),
-            _ => None,
-        });
-        let kept = d.pending.clone();
-        let generation = pane.as_deref().and_then(|p| self.screens.iter().find(|s| s.info.id == p)).and_then(|s| skiff_client::ledger::r#gen(&s.info));
+        let text = self.input_text(K_TEXT).trim().to_owned();
         let Some(d) = &mut self.task_dialog else { return };
         // A session that started: the rest of the draft goes to it.
         if let Some(id) = started {
             d.mode = Mode::Send { to: Some(Target::Session(id)) };
         }
         if report.changed {
-            // The waiting row moved or changed: nothing went, and Send asks again.
+            // The waiting row or its session changed: nothing went, and Send asks again.
             d.pending = None;
         } else if report.delivery == TaskDelivery::Pending {
+            // The row's pane and start, as the Host's ledger has them. The
+            // uid stays while the session list catches up; Send again waits
+            // until that session can be checked.
+            let kept = d.pending.take();
             d.pending = match (report.task.clone(), kept) {
                 (Some(uid), Some(k)) if k.uid == uid => Some(k),
-                (Some(uid), _) => pane.map(|pane| Pending { uid, pane, generation, text }),
+                (Some(uid), _) => Some(Pending { uid, pane: report.pane.clone().unwrap_or_default(), generation: report.generation, text }),
                 (None, k) => k,
             };
         }
@@ -1030,6 +1089,22 @@ impl Workspace {
                     cx.notify();
                 }))
         });
+        // After a lost start: the person starts another session, on purpose.
+        let again = (d.lost_new.is_some() && replace.is_none()).then(|| {
+            let pressed = crate::tree::rgba_of(t.text, 0.14);
+            crate::prompt::foot_button("task-start-again", START_AGAIN, tr("gpui.taskStartAnother"), t, cx)
+                .flex_none()
+                .px(px(12.))
+                .disabled(d.busy)
+                .bg(t.btn_fill())
+                .hover(move |s| s.bg(pressed))
+                .text_color(rgb(t.text))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.task_start_again();
+                    cx.notify();
+                }))
+        });
+        let replace = replace.or(again);
         // Replace takes the hint's place: the foot has room for one.
         Some(match replace {
             Some(button) => div().flex_1().min_w_0().flex().items_center().child(button).into_any_element(),
@@ -1040,7 +1115,21 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Shown, same_selection};
+    use super::{Mode, NewValues, Shown, Target, after_lost, same_selection};
+
+    /// A start the Host lost picks no session: To is empty, and the values
+    /// stay for Start another session. A lost send keeps its recipient.
+    #[test]
+    fn a_lost_start_leaves_to_empty() {
+        let new = Mode::New { project: "acme".into(), worktree: "/w".into(), kind: "coding".into() };
+        let (mode, kept) = after_lost(&new);
+        assert!(matches!(mode, Mode::Send { to: None }));
+        assert_eq!(kept, Some(NewValues { project: "acme".into(), worktree: "/w".into(), kind: "coding".into() }));
+        let send = Mode::Send { to: Some(Target::Session("p1".into())) };
+        let (mode, kept) = after_lost(&send);
+        assert!(matches!(mode, Mode::Send { to: Some(Target::Session(id)) } if id == "p1"));
+        assert_eq!(kept, None);
+    }
 
     fn shown(target: &str, held: &[&str]) -> Shown {
         Shown { target: target.into(), pending: None, held: held.iter().map(|s| s.to_string()).collect() }
