@@ -1,15 +1,27 @@
 use std::{path::Path, sync::Arc};
 use anyhow::{anyhow, bail, Result};
 use skiff_core::{project, protocol::{Request, Response}};
-use crate::session::SessionPool;
+use crate::session::{SessionPool, TaskCheck};
 use super::error;
+
+pub(super) enum Work {
+    Request(Request),
+    Check(TaskCheck),
+}
 
 /// Requests that wait on the disk or a new process. They run in order on
 /// their own task, so input and resizes behind them are not held up.
 ///
 /// Config and git edits belong to the app. Only requests that need the
 /// sessions' environment, the login shell's PATH and aliases, are here.
-pub(super) async fn answer_slow(pool: Arc<SessionPool>, request: Request) -> Response {
+pub(super) async fn answer_slow(pool: Arc<SessionPool>, work: Work) -> Response {
+    let request = match work {
+        Work::Request(request) => request,
+        Work::Check(check) => return match blocking(move || check.run()).await {
+            Ok(()) => Response::Ok,
+            Err(e) => error(e),
+        },
+    };
     match request {
         Request::CreateSession { spec } => match blocking(move || pool.create(spec)).await {
             Ok(session) => Response::Session { session },
@@ -27,10 +39,6 @@ pub(super) async fn answer_slow(pool: Arc<SessionPool>, request: Request) -> Res
         .await
         {
             Ok(agents) => Response::Agents { agents },
-            Err(e) => error(e),
-        },
-        Request::CheckTask { token, name } => match blocking(move || pool.check_task(token, name)).await {
-            Ok(()) => Response::Ok,
             Err(e) => error(e),
         },
         Request::ListAgentSessions { command, cwd } => {

@@ -2,6 +2,7 @@
 use std::{
     io::{self, Read},
     os::fd::AsRawFd,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -12,19 +13,79 @@ use skiff_core::{config, project, session::SessionSpec, tasks};
 use super::{cleanup::Pending, launch, SessionPool};
 use crate::{pty::Pty, screen::Screen};
 
+// Start and cancel use separate Host connections. Keep an unmatched cancel
+// longer than the Host's three-second request timeout.
+const CANCEL_TTL: Duration = Duration::from_secs(10);
+
+pub(super) enum State {
+    Active,
+    Cancelled,
+    EarlyCancel(Instant),
+}
+
+/// Owns the registration from admission through queueing and PTY cleanup.
+pub(crate) struct TaskCheck {
+    pool: Arc<SessionPool>,
+    token: String,
+    name: String,
+}
+
 impl SessionPool {
-    pub(crate) fn check_task(&self, token: String, name: Option<String>) -> Result<()> {
+    /// Called on receipt, before any work is queued. A cancel never waits
+    /// behind a start, even on the same connection.
+    pub(crate) fn register_task_check(
+        self: &Arc<Self>,
+        token: String,
+        name: Option<String>,
+    ) -> Result<Option<TaskCheck>> {
+        let mut checks = self.task_checks.lock().unwrap();
+        let now = Instant::now();
+        checks.retain(|_, state| !matches!(state, State::EarlyCancel(until) if *until <= now));
         let Some(name) = name else {
-            self.task_checks.lock().unwrap().remove(&token);
-            return Ok(());
+            match checks.get_mut(&token) {
+                Some(state @ State::Active) => *state = State::Cancelled,
+                Some(_) => {}
+                None => {
+                    checks.insert(token, State::EarlyCancel(now + CANCEL_TTL));
+                }
+            }
+            return Ok(None);
         };
-        let _change = self.change()?;
-        if !self.task_checks.lock().unwrap().insert(token.clone()) {
-            bail!("Task check already running");
+        match checks.get(&token) {
+            Some(State::Active) => bail!("Task check already running"),
+            Some(State::Cancelled | State::EarlyCancel(_)) => return Ok(None),
+            None => {}
         }
-        let result = check(&name, || !self.task_checks.lock().unwrap().contains(&token));
-        self.task_checks.lock().unwrap().remove(&token);
-        result
+        checks.insert(token.clone(), State::Active);
+        Ok(Some(TaskCheck {
+            pool: self.clone(),
+            token,
+            name,
+        }))
+    }
+}
+
+impl TaskCheck {
+    fn cancelled(&self) -> bool {
+        !matches!(
+            self.pool.task_checks.lock().unwrap().get(&self.token),
+            Some(State::Active)
+        )
+    }
+
+    pub(crate) fn run(self) -> Result<()> {
+        if self.cancelled() {
+            return Ok(());
+        }
+        let _change = self.pool.change()?;
+        check(&self.name, || self.cancelled())
+    }
+}
+
+impl Drop for TaskCheck {
+    fn drop(&mut self) {
+        // Also releases a registration if the queue is full or disconnected.
+        self.pool.task_checks.lock().unwrap().remove(&self.token);
     }
 }
 
@@ -128,6 +189,33 @@ fn exited(pid: u32) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_before_dispatch_prevents_a_late_start() {
+        let pool = SessionPool::new();
+        let start = || {
+            pool.register_task_check("token".into(), Some("review".into()))
+                .unwrap()
+        };
+        let cancel = || pool.register_task_check("token".into(), None).unwrap();
+
+        assert!(cancel().is_none());
+        assert!(
+            start().is_none(),
+            "a cancelled start must not enter the queue"
+        );
+
+        // Expire the unmatched cancellation without sleeping.
+        pool.task_checks
+            .lock()
+            .unwrap()
+            .insert("token".into(), State::EarlyCancel(Instant::now()));
+        let queued = start().expect("the cancellation expired");
+        assert!(cancel().is_none());
+        assert!(queued.cancelled());
+        queued.run().unwrap();
+        assert!(pool.task_checks.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn only_early_failure_warns_with_the_terminal_tail() {

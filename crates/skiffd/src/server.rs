@@ -27,7 +27,7 @@ use tokio::{
 use crate::session::{Chunk, Session, SessionPool};
 
 mod slow;
-use slow::answer_slow;
+use slow::{answer_slow, Work};
 
 /// A request or a piece of output slower than this is logged at debug level.
 const SLOW: Duration = Duration::from_millis(50);
@@ -168,14 +168,13 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
 
     // Slow requests answer from here, in the order they came. A reply can
     // pass one from this queue; the client matches replies by id.
-    let (slow_tx, mut slow_rx) = mpsc::channel::<(u64, Request, Instant)>(64);
+    let (slow_tx, mut slow_rx) = mpsc::channel::<(u64, &'static str, Work, Instant)>(64);
     let slow_task = {
         let ctl = ctl.clone();
         let pool = pool.clone();
         tokio::spawn(async move {
-            while let Some((id, request, since)) = slow_rx.recv().await {
-                let name = request.name();
-                let response = answer_slow(pool.clone(), request).await;
+            while let Some((id, name, work, since)) = slow_rx.recv().await {
+                let response = answer_slow(pool.clone(), work).await;
                 if let Some(ms) = slow_ms(since) {
                     tracing::debug!("request {name} took {ms} ms");
                 }
@@ -292,11 +291,21 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
             | Request::ListAgents
             | Request::ListAgentSessions { .. }
             | Request::Coordinator { .. }) => {
-                if slow_tx.try_send((env.id, req, since)).is_err() {
-                    ctl.disconnect();
-                    break;
+                let work = match req {
+                    Request::CheckTask { token, name } => pool.register_task_check(token, name).map(|check| check.map(Work::Check)),
+                    other => Ok(Some(Work::Request(other))),
+                };
+                match work {
+                    Ok(Some(work)) => {
+                        if slow_tx.try_send((env.id, name, work, since)).is_err() {
+                            ctl.disconnect();
+                            break;
+                        }
+                        continue;
+                    }
+                    Ok(None) => Response::Ok,
+                    Err(e) => error(e),
                 }
-                continue;
             }
             Request::Write { session, data, paste, origin, reply } => match pool.client_input(&session, &data, origin, paste, reply) {
                 Ok(()) => Response::Ok,

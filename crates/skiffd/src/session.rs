@@ -41,6 +41,7 @@ mod lifecycle;
 mod output;
 mod peek_owners;
 mod task_check;
+pub(crate) use task_check::TaskCheck;
 mod persistence;
 mod publish;
 mod registry;
@@ -402,7 +403,7 @@ pub struct SessionPool {
     watchers: Mutex<HashMap<(u64, SessionId), Watcher>>,
     /// Which app runs have a connection here, for peek sessions.
     peek_owners: Mutex<PeekOwners>,
-    task_checks: Mutex<std::collections::HashSet<String>>,
+    task_checks: Mutex<HashMap<String, task_check::State>>,
 }
 
 /// One connection's [`Request::Watching`] registration.
