@@ -749,7 +749,7 @@ impl Workspace {
                     .rounded(px(CONTROL_RADIUS))
                     .relative()
                     .bg(rgba_of(t.text, 0.06))
-                    .when(!self.schedule_input_disabled(key), |d| {
+                    .when(!self.field_locked(key), |d| {
                         d.child(self.stop(key, Kind::Field, 0., CONTROL_RADIUS, cx))
                     })
                     .when(focused, |d| {

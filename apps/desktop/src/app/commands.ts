@@ -72,7 +72,6 @@ function drafts(): Draft[] {
   const act = (a: Action) => () => runAction(a);
   return [
     { section: "file", id: "cmd.newSession", key: k("new-session"), action: "new-session", run: act("new-session"), off: (!currentWorktree() && !isRemote()) || !hostCan("session_lifecycle") },
-    { section: "file", id: "cmd.newSessionInProject", key: k("new-session-in-project"), action: "new-session-in-project", run: act("new-session-in-project"), off: true },
     { section: "file", id: "cmd.newWorktree", key: k("new-worktree"), action: "new-worktree", run: act("new-worktree"), off: !currentProject() || isFolder(currentProject()!) },
     { section: "file", id: "cmd.addProject", key: k("add-project"), action: "add-project", run: act("add-project") },
     { section: "file", id: "cmd.openClosedProject", key: "", run: () => {}, sub: closedProjectEntries(), off: !S.closedProjects.length },
@@ -94,7 +93,6 @@ function drafts(): Draft[] {
     { section: "edit", id: "cmd.find", key: k("find"), action: "find", run: act("find"), off: !shown },
     { section: "edit", id: "cmd.rename", key: k("rename"), action: "rename", run: act("rename"), off: !s || isSkiffAgent(s.id) || isProjectSkipper(s) || !hostCan("session_lifecycle") },
     { section: "edit", id: "cmd.sessionTheme", key: k("theme"), run: () => s && void sessionThemeMenu(s), off: !s || !hostCan("session_lifecycle") },
-    { section: "edit", id: "cmd.sendTask", key: k("send-task"), action: "send-task", run: act("send-task"), off: true },
     {
       section: "edit", id: "cmd.endSession", key: k("end-session"), action: "end-session", off: !s || !hostCan("session_lifecycle"),
       run: act("end-session"),

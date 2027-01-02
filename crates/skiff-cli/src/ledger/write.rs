@@ -559,7 +559,7 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
         Some(false) => ", box: not exact",
         None => "",
     };
-    println!("delivery {attempt}: {bytes} bytes, sha256 {}, {}{held}", &sha[..12], e.word());
+    super::say(&format!("delivery {attempt}: {bytes} bytes, sha256 {}, {}{held}", &sha[..12], e.word()));
     match state_after(code) {
         Some(st) => {
             // Only from the state read: a send that raced this one keeps its own.

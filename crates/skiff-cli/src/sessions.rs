@@ -256,10 +256,15 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         anyhow::bail!("--task needs --type or --agent. Nothing started");
     }
     let task_type = o.task_type.clone();
-    let info = create(c, o, &at).await?;
-    crate::skipper::ready(c, &info.id).await?;
+    // With --json, stdout is one document, printed at the end: it names the
+    // session also when its task did not go in.
+    let json = at.json;
+    if json {
+        crate::ledger::lines_to_stderr();
+    }
+    let info = if json { create_quiet(c, o, &at).await? } else { create(c, o, &at).await? };
     let add = crate::args::LedgerCmd::Add {
-        pane: Some(info.id),
+        pane: Some(info.id.clone()),
         task,
         title: None,
         plan: false,
@@ -274,11 +279,45 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         enter: true,
         shell: false,
         replace: false,
+        confirmed: Vec::new(),
     };
-    crate::ledger::run(socket, add, person).await
+    let sent = match crate::skipper::ready(c, &info.id).await {
+        Ok(_) => crate::ledger::run(socket, add, person).await,
+        Err(e) => Err(e),
+    };
+    if !json {
+        return sent;
+    }
+    // The new session's one task, as the ledger holds it now.
+    let row = skiff_client::ledger::path()
+        .and_then(|f| skiff_client::ledger::open_read(&f))
+        .and_then(|db| skiff_client::ledger::rows_with(&db, "WHERE pane_id = ?1 AND kind = 'task'", &[&info.id]))
+        .ok()
+        .and_then(|rows| rows.into_iter().last());
+    let (code, error) = match &sent {
+        Ok(code) => (*code, None),
+        Err(e) => (1, Some(format!("{e:#}"))),
+    };
+    let doc = serde_json::json!({
+        "session": info,
+        "task": row.map(|r| serde_json::json!({ "uid": r.uid, "state": r.state })),
+        "code": code,
+        "error": error,
+    });
+    print::json(&doc)?;
+    Ok(code)
 }
 
-async fn create(c: &Client, mut o: New, at: &Place<'_>) -> Result<skiff_core::session::SessionInfo> {
+/// `create` that prints nothing: `new --task --json` prints at the end.
+async fn create_quiet(c: &Client, o: New, at: &Place<'_>) -> Result<skiff_core::session::SessionInfo> {
+    create_with(c, o, at, false).await
+}
+
+async fn create(c: &Client, o: New, at: &Place<'_>) -> Result<skiff_core::session::SessionInfo> {
+    create_with(c, o, at, true).await
+}
+
+async fn create_with(c: &Client, mut o: New, at: &Place<'_>, print: bool) -> Result<skiff_core::session::SessionInfo> {
     let (group, split, json) = (at.group, at.split, at.json);
     let target = match group {
         Some(arg) => {
@@ -302,9 +341,9 @@ async fn create(c: &Client, mut o: New, at: &Place<'_>) -> Result<skiff_core::se
             return Err(e);
         }
     }
-    if json {
+    if print && json {
         print::json(&info)?;
-    } else {
+    } else if print {
         println!("{}", info.id);
     }
     Ok(info)

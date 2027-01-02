@@ -174,6 +174,11 @@ impl Workspace {
         self.inputs.get(key).map_or("", |s| s.text.as_str())
     }
 
+    /// The field takes no edit now: a schedule that saves, or a task that sends.
+    pub(crate) fn field_locked(&self, key: &str) -> bool {
+        self.schedule_input_disabled(key) || self.task_field_locked(key)
+    }
+
     pub(crate) fn schedule_input_disabled(&self, key: &str) -> bool {
         key.starts_with("set.schedules.") && self.ledger.editor.making()
     }
@@ -313,7 +318,7 @@ impl Workspace {
         if self
             .input_focus
             .as_deref()
-            .is_some_and(|key| self.schedule_input_disabled(key))
+            .is_some_and(|key| self.field_locked(key))
         {
             self.input_focus = None;
         }
@@ -327,7 +332,7 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|k| k.handle(cx).is_focused(window))
             })
-            .filter(|(key, _)| !self.schedule_input_disabled(key))
+            .filter(|(key, _)| !self.field_locked(key))
             .map(|(k, _)| k.clone());
         let was = std::mem::replace(&mut self.input_real, real.clone());
         let tabbed = std::mem::take(&mut self.input_tabbed);
@@ -583,7 +588,7 @@ impl Workspace {
                 }
             }
             _ if combo::filters(key) => self.filter_choices(key),
-            crate::task_dialog::K_TEXT => {}
+            crate::task_dialog::K_TEXT => self.task_edited(),
             crate::find::FIELD => self.find_step(false),
             crate::theme_picker::FIELD => self.theme_pick_typed(),
             _ => self.settings_typed(key, cx),
@@ -794,7 +799,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(slot.and_then(|s| s.kit.clone()).map(|kit| KitField {
                 kit,
-                disabled: self.schedule_input_disabled(key),
+                disabled: self.field_locked(key),
                 label: self.field_label(key, hint),
                 key: key.to_owned(),
                 style,

@@ -10,6 +10,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+use skiff_host_api::{TaskDelivery, TaskReport};
+
 use crate::ledger::{Row, GRAND};
 
 /// Where a task goes.
@@ -20,24 +22,8 @@ pub enum To {
     /// A project or fleet Skipper, as `ledger handoff` names it: a project,
     /// `project:NAME` or `fleet:NAME`.
     Skipper(String),
-}
-
-/// Why nothing was sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refusal {
-    /// The session holds another task of the person's, sent or blocked. A
-    /// send with `replace` closes that task as interrupted.
-    Held(String),
-    /// Any other refusal: the CLI's line.
-    Refused(String),
-}
-
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Refusal::Held(m) | Refusal::Refused(m) => f.write_str(m),
-        }
-    }
+    /// A pending task, by uid, sent again to its pane.
+    Task(String),
 }
 
 /// The person's open tasks that hold the session `pane`, as `ledger add
@@ -61,74 +47,123 @@ pub fn held<'a>(rows: &'a [Row], pane: &str) -> Vec<&'a Row> {
 }
 
 /// The CLI's arguments after `--socket S`, for a send of `to`. The task
-/// text goes on stdin. `replace` only for a session.
-pub fn send_args(to: &To, replace: bool) -> Vec<String> {
+/// text goes on stdin. `replace` only for a session or a pending task, with
+/// `confirmed`: the uids the person chose to replace.
+pub fn send_args(to: &To, replace: bool, confirmed: &[String]) -> Vec<String> {
     let mut args: Vec<String> = match to {
         To::Session(id) => ["ledger", "add", "--pane", id, "--task", "-", "--send", "--enter"]
             .map(str::to_owned)
             .to_vec(),
         To::Skipper(scope) => ["ledger", "handoff", scope, "-"].map(str::to_owned).to_vec(),
+        To::Task(uid) => ["ledger", "send", uid, "--enter"].map(str::to_owned).to_vec(),
     };
-    if replace && matches!(to, To::Session(_)) {
+    if replace && !matches!(to, To::Skipper(_)) {
         args.push("--replace".into());
+        if !confirmed.is_empty() {
+            args.push(format!("--confirmed={}", confirmed.join(",")));
+        }
     }
     args.push("--person".into());
     args
 }
 
 /// Sends `task` to `to` with the CLI `cli` on the skiffd at `socket`.
-pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool) -> Result<(), Refusal> {
-    check_task(task)?;
-    if let To::Skipper(scope) = to {
-        if scope.is_empty() || scope.starts_with('-') {
-            return Err(Refusal::Refused(format!("{scope} is not a Skipper")));
-        }
+pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confirmed: &[String]) -> TaskReport {
+    if !matches!(to, To::Task(_)) && task.trim().is_empty() {
+        return refused("the task is empty");
     }
-    let (code, _, err) = run(cli, socket, &send_args(to, replace), task)?;
-    outcome(code, &err).map(|_| ())
+    let bad = match to {
+        To::Session(v) | To::Skipper(v) | To::Task(v) => v.is_empty() || v.starts_with('-'),
+    };
+    if bad || confirmed.iter().any(|u| u.is_empty() || u.contains([',', '-', ' '])) {
+        return refused("the target is not valid");
+    }
+    let stdin = if matches!(to, To::Task(_)) { "" } else { task };
+    match run(cli, socket, &send_args(to, replace, confirmed), stdin) {
+        Ok((code, out, err)) => {
+            let mut r = report(code, &err, uid_of(&out));
+            if let To::Task(uid) = to {
+                r.task.get_or_insert_with(|| uid.clone());
+            }
+            r
+        }
+        Err(e) => refused(&e),
+    }
 }
 
 /// Starts a session of the task type `kind` in `cwd`, a worktree folder on
 /// the Host. With `task`, the agent gets it as its first message, as a
-/// ledger task. Returns the new session's id.
-pub fn start(cli: &Path, socket: &Path, cwd: &Path, kind: &str, task: Option<&str>) -> Result<String, Refusal> {
+/// ledger task. The report names the session also when its task failed.
+pub fn start(cli: &Path, socket: &Path, cwd: &Path, kind: &str, task: Option<&str>) -> TaskReport {
     if kind.is_empty() || kind.starts_with('-') {
-        return Err(Refusal::Refused(format!("{kind} is not a task type")));
+        return refused(&format!("{kind} is not a task type"));
     }
     let mut args = vec!["new".to_owned(), "--type".into(), kind.into(), "--cwd".into(), cwd.display().to_string()];
     let text = task.map(str::trim).filter(|t| !t.is_empty());
-    if let Some(t) = text {
-        check_task(t)?;
-        args.extend(["--task".into(), "-".into(), "--person".into()]);
+    if text.is_some() {
+        args.extend(["--task".into(), "-".into(), "--person".into(), "--json".into()]);
     }
-    let (code, out, err) = run(cli, socket, &args, text.unwrap_or_default())?;
-    // The session's id is the first line, before the ledger's lines.
-    let id = out.lines().next().map(str::trim).unwrap_or_default().to_owned();
-    if id.is_empty() {
-        return Err(Refusal::Refused(last_line(&err).unwrap_or("skiff new failed").to_owned()));
+    let (code, out, err) = match run(cli, socket, &args, text.unwrap_or_default()) {
+        Ok(r) => r,
+        Err(e) => return refused(&e),
+    };
+    if text.is_none() {
+        // No task: the new session's id is the only line.
+        let id = out.lines().next().map(str::trim).filter(|l| !l.is_empty());
+        return match id {
+            Some(id) if code == 0 => TaskReport { session: Some(id.to_owned()), ..Default::default() },
+            _ => refused(last_line(&err).unwrap_or("skiff new failed")),
+        };
     }
-    outcome(code, &err).map(|_| id)
+    start_report(code, &out, &err)
 }
 
-fn check_task(task: &str) -> Result<(), Refusal> {
-    if task.trim().is_empty() {
-        return Err(Refusal::Refused("the task is empty".into()));
+/// The report of `new --task --json`: one document on stdout.
+fn start_report(code: i32, out: &str, err: &str) -> TaskReport {
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(out) else {
+        return refused(last_line(err).unwrap_or("skiff new failed"));
+    };
+    let session = doc["session"]["id"].as_str().map(str::to_owned);
+    let task = doc["task"]["uid"].as_str().map(str::to_owned);
+    let error = doc["error"].as_str().map(|e| e.trim_start_matches("skiff: ").to_owned());
+    let mut r = report(code, err, task);
+    r.session = session;
+    if r.error.is_none() {
+        r.error = error;
     }
-    Ok(())
+    if let (Some(state), Some(_)) = (doc["task"]["state"].as_str(), &r.task) {
+        r.delivery = match state {
+            "sent" => TaskDelivery::Sent,
+            "blocked" => TaskDelivery::Blocked,
+            _ => TaskDelivery::Pending,
+        };
+    }
+    r
+}
+
+fn refused(line: &str) -> TaskReport {
+    TaskReport { error: Some(line.to_owned()), ..Default::default() }
+}
+
+/// The uid `ledger add` and `handoff` print on their `uid` line.
+fn uid_of(out: &str) -> Option<String> {
+    out.lines().find_map(|l| l.strip_prefix("uid ")).map(|u| u.trim().to_owned())
 }
 
 /// What an exit code means for the person. 8 and 11: the text is in the
 /// pane, and Skiff set the pane to need the person; the Tasks list shows
-/// the task as blocked. That is a send.
-fn outcome(code: i32, err: &str) -> Result<(), Refusal> {
-    if matches!(code, 0 | 8 | 11) {
-        return Ok(());
-    }
-    let line = last_line(err).unwrap_or("the send failed").to_owned();
-    if err.contains("the pane holds") {
-        return Err(Refusal::Held(line));
-    }
-    Err(Refusal::Refused(line))
+/// the task as blocked. A row that exists after any other end waits as
+/// pending.
+fn report(code: i32, err: &str, task: Option<String>) -> TaskReport {
+    let delivery = match (code, &task) {
+        (0, Some(_)) => TaskDelivery::Sent,
+        (8 | 11, Some(_)) => TaskDelivery::Blocked,
+        (_, Some(_)) => TaskDelivery::Pending,
+        (0 | 8 | 11, None) => TaskDelivery::Sent,
+        (_, None) => TaskDelivery::None,
+    };
+    let error = (!matches!(code, 0 | 8 | 11)).then(|| last_line(err).unwrap_or("the send failed").to_owned());
+    TaskReport { held: err.contains("the pane holds"), task, delivery, error, session: None }
 }
 
 fn last_line(err: &str) -> Option<&str> {
@@ -139,7 +174,7 @@ fn last_line(err: &str) -> Option<&str> {
         .map(|l| l.trim_start_matches("skiff: "))
 }
 
-fn run(cli: &Path, socket: &Path, args: &[String], stdin: &str) -> Result<(i32, String, String), Refusal> {
+fn run(cli: &Path, socket: &Path, args: &[String], stdin: &str) -> Result<(i32, String, String), String> {
     let mut child = Command::new(cli)
         .arg("--socket")
         .arg(socket)
@@ -149,12 +184,12 @@ fn run(cli: &Path, socket: &Path, args: &[String], stdin: &str) -> Result<(i32, 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Refusal::Refused(format!("cannot run skiff: {e}")))?;
+        .map_err(|e| format!("cannot run skiff: {e}"))?;
     if let Some(mut input) = child.stdin.take() {
         // A refusal before the read closes the pipe: the exit code says why.
         let _ = input.write_all(stdin.as_bytes());
     }
-    let out = child.wait_with_output().map_err(|e| Refusal::Refused(format!("cannot run skiff: {e}")))?;
+    let out = child.wait_with_output().map_err(|e| format!("cannot run skiff: {e}"))?;
     Ok((
         out.status.code().unwrap_or(1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -227,14 +262,33 @@ mod tests {
         assert!(held(&rows, "p3").is_empty());
 
         let to = To::Session("p1".into());
-        assert!(!send_args(&to, false).contains(&"--replace".to_owned()));
-        assert!(send_args(&to, true).contains(&"--replace".to_owned()));
+        let confirmed = vec!["aa000001".to_owned(), "aa000002".to_owned()];
+        assert!(!send_args(&to, false, &confirmed).iter().any(|a| a.starts_with("--replace") || a.starts_with("--confirmed")));
+        let args = send_args(&to, true, &confirmed);
+        assert!(args.contains(&"--replace".to_owned()));
+        // Replace names every task the person saw, for the check under the pane lock.
+        assert!(args.contains(&"--confirmed=aa000001,aa000002".to_owned()));
         // A hand-off never replaces.
-        assert!(!send_args(&To::Skipper("acme".into()), true).contains(&"--replace".to_owned()));
+        assert!(!send_args(&To::Skipper("acme".into()), true, &confirmed).contains(&"--replace".to_owned()));
 
-        let held_line = "skiff: the pane holds task aa000001 (sent). Set it done first";
-        assert!(matches!(outcome(1, held_line), Err(Refusal::Held(_))));
-        assert!(matches!(outcome(4, "skiff: a turn is open"), Err(Refusal::Refused(_))));
-        assert_eq!(outcome(11, ""), Ok(()));
+        let held_line = "skiff: the pane holds bb000009 now, not the tasks confirmed (aa000001). Nothing was stopped or sent";
+        let r = report(1, held_line, None);
+        assert!(r.held && r.delivery == TaskDelivery::None && r.error.is_some());
+        assert_eq!(report(4, "skiff: a turn is open", Some("cc000001".into())).delivery, TaskDelivery::Pending);
+        assert_eq!(report(11, "", Some("cc000001".into())).delivery, TaskDelivery::Blocked);
+    }
+
+    /// A start whose agent never got ready still names its session, so the
+    /// dialog opens it in place of starting another.
+    #[test]
+    fn a_failed_start_keeps_its_session() {
+        let out = r#"{"session":{"id":"s1"},"task":null,"code":1,"error":"skiff: the agent in session s1 was not ready"}"#;
+        let r = start_report(1, out, "");
+        assert_eq!(r.session.as_deref(), Some("s1"));
+        assert_eq!((r.task, r.delivery), (None, TaskDelivery::None));
+        assert!(r.error.is_some());
+        let out = r#"{"session":{"id":"s2"},"task":{"uid":"dd000001","state":"pending"},"code":4,"error":null}"#;
+        let r = start_report(4, out, "skiff: task dd000001 stays pending");
+        assert_eq!((r.session.as_deref(), r.task.as_deref(), r.delivery), (Some("s2"), Some("dd000001"), TaskDelivery::Pending));
     }
 }

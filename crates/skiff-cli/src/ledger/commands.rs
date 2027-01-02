@@ -82,6 +82,28 @@ async fn stop_for_replace(db: &mut rusqlite::Connection, socket: &Path, pane_id:
     Ok(None)
 }
 
+/// `--confirmed`: the tasks that hold the pane now, read under its lock,
+/// must be the ones the person chose to replace. Empty: no check.
+pub(super) fn check_confirmed(held: &[skiff_client::ledger::Row], confirmed: &[String]) -> Result<()> {
+    confirmed_match(held.iter().map(|r| r.uid.as_str()).collect(), confirmed)
+}
+
+fn confirmed_match(mut now: Vec<&str>, confirmed: &[String]) -> Result<()> {
+    if confirmed.is_empty() {
+        return Ok(());
+    }
+    let mut asked: Vec<&str> = confirmed.iter().map(|u| u.trim()).filter(|u| !u.is_empty()).collect();
+    now.sort_unstable();
+    now.dedup();
+    asked.sort_unstable();
+    asked.dedup();
+    if now != asked {
+        let list = if now.is_empty() { "no task".to_owned() } else { now.join(", ") };
+        bail!("the pane holds {list} now, not the tasks confirmed ({}). Nothing was stopped or sent", asked.join(", "));
+    }
+    Ok(())
+}
+
 /// True when `ledger update` was given no field to change.
 pub(super) fn no_change(fields: &[&Option<String>]) -> bool {
     fields.iter().all(|f| f.is_none())
@@ -90,10 +112,10 @@ pub(super) fn no_change(fields: &[&Option<String>]) -> bool {
 fn insert_and_print(db: &mut rusqlite::Connection, file: &Path, new: New) -> Result<String> {
     let (id, uid, result, plan) = insert(db, file, new)?;
     let dir = one(db, &uid)?.work_dir.unwrap_or_default();
-    println!("id {id}\nuid {uid}\nfolder {dir}\nresult {result}");
+    super::say(&format!("id {id}\nuid {uid}\nfolder {dir}\nresult {result}"));
     if let Some(p) = plan {
         // A task under a hand-off names the hand-off.
-        println!("{} {p}", one(db, &p).map(|r| r.kind).unwrap_or_else(|_| "plan".into()));
+        super::say(&format!("{} {p}", one(db, &p).map(|r| r.kind).unwrap_or_else(|_| "plan".into())));
     }
     Ok(uid)
 }
@@ -108,7 +130,7 @@ fn task_text(task: String) -> Result<String> {
 
 pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Result<i32> {
     match cmd {
-        LedgerCmd::Add { pane: p, task, title, plan: is_plan, parent, project, state: st, result, reference, task_type, expect, send, enter, shell, replace } => {
+        LedgerCmd::Add { pane: p, task, title, plan: is_plan, parent, project, state: st, result, reference, task_type, expect, send, enter, shell, replace, confirmed } => {
             let task_type = task_type.as_deref().map(skiff_core::tasks::check_name).transpose()?.map(str::to_string);
             let expects = expect.as_deref().map(evidence::expects).transpose()?.map(str::to_string);
             let task = task_text(task)?;
@@ -146,6 +168,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 _ => Vec::new(),
             };
             check_free(&held, replace)?;
+            check_confirmed(&held, &confirmed)?;
             let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held, None, shell).await?;
             let new = New { plan: is_plan, parent, pane_id, pane_gen, project, task, title, state: st, result, reference, task_type, socket: here, owner, handoff: false, expects };
             let uid = insert_and_print(&mut db, &file, new)?;
@@ -227,7 +250,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 // A new agent takes its instructions first, then the task, in one turn.
                 text = format!("{} Then take this hand-off. {text}", skiff_client::skipper::first_message(&skiff_core::config::load()?, &scope)?);
                 crate::skipper::ready(&c, &s.id).await?;
-                println!("started the {name} Skipper");
+                super::say(&format!("started the {name} Skipper"));
             }
             return send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false }).await;
         }
@@ -250,7 +273,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 }
             }
         }
-        LedgerCmd::Send { id, text, enter, shell, replace } => {
+        LedgerCmd::Send { id, text, enter, shell, replace, confirmed } => {
             let file = path()?;
             let mut db = open()?;
             let caller = check_writer(socket, &db, person).await?;
@@ -268,6 +291,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool) -> Resu
                 None => Vec::new(),
             };
             check_free(&held, replace)?;
+            check_confirmed(&held, &confirmed)?;
             if let Some(code) = stop_for_replace(&mut db, socket, row.pane_id.as_deref(), &held, Some(&row), shell).await? {
                 return Ok(code);
             }
@@ -573,4 +597,22 @@ async fn write_brief(socket: &Path, db: &rusqlite::Connection, h: &skiff_client:
     let last = brief::last_sent(db, h, pane)?;
     brief::write(h, &b, last.as_deref(), new_skipper)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod confirmed_tests {
+    use super::confirmed_match;
+
+    /// Replace stops only the tasks the person saw: a task that finished and
+    /// another that started in its place, or one more task, refuse.
+    #[test]
+    fn replace_refuses_a_set_other_than_the_confirmed_one() {
+        let c = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(confirmed_match(vec!["b", "a"], &c(&["a", "b"])).is_ok());
+        assert!(confirmed_match(vec!["c"], &c(&["a"])).is_err());
+        assert!(confirmed_match(vec!["a", "b"], &c(&["a"])).is_err());
+        assert!(confirmed_match(vec![], &c(&["a"])).is_err());
+        // No confirmed list: the CLI's own --replace, as before.
+        assert!(confirmed_match(vec!["a"], &[]).is_ok());
+    }
 }

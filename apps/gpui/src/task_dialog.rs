@@ -11,10 +11,10 @@ use gpui::{
 };
 use skiff_client::{
     host::data,
-    send::{self, Refusal, To},
+    send::{self, To},
 };
 use skiff_core::session::{Role, SessionState};
-use skiff_host_api::{Capability, Error, TaskTo};
+use skiff_host_api::{Capability, Error, Request, TaskDelivery, TaskReport, TaskTo};
 
 use crate::{
     Workspace, i18n,
@@ -82,39 +82,88 @@ pub enum Mode {
 
 pub struct Dialog {
     pub mode: Mode,
+    /// The last send's error. It shows until the next edit; it never turns
+    /// Send off. What turns Send off is read from the live state each frame.
     error: Option<String>,
-    /// The last send found the session holding a task: Replace shows.
-    held: bool,
     busy: bool,
     /// A picker's list closed: its trigger takes the keys back.
     pub refocus: Option<&'static str>,
+    /// A task row the last send made, not delivered: Send sends it again.
+    pending: Option<String>,
+    /// The Host operation of this draft. A retry after an unknown result
+    /// asks for the same one, so the Host never runs it twice.
+    op: Option<String>,
 }
 
-/// What a send or a start gives back.
-enum Done {
-    Sent,
-    Started(String),
+/// Why Send is off, from the live sessions and ledger.
+struct Fault {
+    line: String,
+    /// The person's tasks that hold the session: Replace can take them.
+    held: Vec<String>,
 }
 
-/// The typed Host error as the person reads it.
-fn host_words(e: Error) -> Refusal {
+/// What a submission runs.
+enum Work {
+    Send { to: To, text: String, replace: bool, confirmed: Vec<String> },
+    Start { worktree: PathBuf, kind: String, task: Option<String> },
+}
+
+/// A new operation id for a Host send: unique on this client.
+fn new_op() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+    format!("{t:x}-{}-{n:x}", std::process::id())
+}
+
+/// The typed Host error as one line for the person.
+fn host_line(e: &Error) -> String {
     match e {
-        Error::Conflict { message } => Refusal::Held(message),
-        Error::Invalid { message }
+        Error::Conflict { message }
+        | Error::Invalid { message }
         | Error::OperationFailed { message }
         | Error::NotFound { message }
-        | Error::Permission { message } => Refusal::Refused(message),
-        other => Refusal::Refused(other.to_string()),
+        | Error::Permission { message } => message.clone(),
+        Error::TimedOut | Error::TransportLost => tr("gpui.taskUnknown").to_owned(),
+        other => other.to_string(),
     }
 }
 
 /// The `skiff` CLI beside this app.
-fn cli() -> Result<PathBuf, Refusal> {
+fn cli() -> Result<PathBuf, String> {
     std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.join("skiff")))
         .filter(|p| p.is_file())
-        .ok_or_else(|| Refusal::Refused(tr("gpui.cliMissing").to_owned()))
+        .ok_or_else(|| tr("gpui.cliMissing").to_owned())
+}
+
+fn run_local(socket: &std::path::Path, work: Work) -> TaskReport {
+    let cli = match cli() {
+        Ok(c) => c,
+        Err(e) => return TaskReport { error: Some(e), ..Default::default() },
+    };
+    match work {
+        Work::Send { to, text, replace, confirmed } => send::send(&cli, socket, &to, &text, replace, &confirmed),
+        Work::Start { worktree, kind, task } => send::start(&cli, socket, &worktree, &kind, task.as_deref()),
+    }
+}
+
+fn host_request(op: String, work: Work) -> Request {
+    match work {
+        Work::Send { to, text, replace, confirmed } => Request::TaskSend {
+            op,
+            to: match to {
+                To::Session(session) => TaskTo::Session { session },
+                To::Skipper(scope) => TaskTo::Skipper { scope },
+                To::Task(uid) => TaskTo::Task { uid },
+            },
+            task: text,
+            replace,
+            confirmed,
+        },
+        Work::Start { worktree, kind, task } => Request::TaskStart { op, worktree: worktree.display().to_string(), task_type: kind, task },
+    }
 }
 
 impl Workspace {
@@ -130,6 +179,12 @@ impl Workspace {
         let row = self.current.clone().unwrap_or_default();
         let to = if let Some(id) = row.strip_prefix("session:") {
             self.send_target_of(id)
+        } else if let Some(pin) = self.skipper_without_session(&row) {
+            // A stopped Skipper's row: its Skipper, which the hand-off starts.
+            pin.1.map(Target::Skipper)
+        } else if row == crate::side::AGENT_KEY || row.starts_with("pin:") {
+            // A stopped Admiral, or a row with no Skipper to send to: no pick.
+            None
         } else if row.starts_with("project:") || self.projects.iter().any(|p| worktrees(p).iter().any(|w| w.path.as_os_str() == row.as_str())) {
             None
         } else {
@@ -164,10 +219,9 @@ impl Workspace {
             self.input_set(key, "", false);
         }
         self.input_set(K_TEXT, "", true);
-        self.task_dialog = Some(Dialog { mode, error: None, held: false, busy: false, refocus: None });
+        self.task_dialog = Some(Dialog { mode, error: None, busy: false, refocus: None, pending: None, op: None });
         // The task types come with the schedules' read.
         self.load_schedules(cx);
-        self.task_check();
         self.input_focus = Some(K_TEXT.to_owned());
         if matches!(&self.task_dialog, Some(Dialog { mode: Mode::Send { to: None }, .. })) {
             self.input_focus = None;
@@ -213,52 +267,72 @@ impl Workspace {
         (!ok).then(|| tr("gpui.taskHostCannot").to_owned())
     }
 
-    /// The error line the target gives before a send, and whether Replace
-    /// can fix it: a session that holds a task of the person's, or one that
-    /// works or waits. A Skipper never blocks: a busy one keeps the
-    /// hand-off pending.
-    fn task_check(&mut self) {
-        let Some(Dialog { mode: Mode::Send { to: Some(Target::Session(id)) }, .. }) = &self.task_dialog else {
-            if let Some(d) = &mut self.task_dialog {
-                d.error = None;
-                d.held = false;
-            }
-            return;
-        };
-        let id = id.clone();
-        let (error, held) = self.session_fault(&id);
-        if let Some(d) = &mut self.task_dialog {
-            d.error = error;
-            d.held = held;
+    /// Why Send is off now, read from the live sessions and ledger: a
+    /// session that holds tasks of the person's, or one that works or
+    /// waits. A Skipper never blocks: a busy one keeps the hand-off pending.
+    fn task_fault(&self) -> Option<Fault> {
+        if let Some(line) = self.task_host_fault() {
+            return Some(Fault { line, held: Vec::new() });
         }
+        let d = self.task_dialog.as_ref()?;
+        let Mode::Send { to: Some(Target::Session(id)) } = &d.mode else { return None };
+        self.session_fault(id, d.pending.as_deref())
     }
 
-    fn session_fault(&self, id: &str) -> (Option<String>, bool) {
+    fn session_fault(&self, id: &str, pending: Option<&str>) -> Option<Fault> {
         let Some(s) = self.screens.iter().map(|s| &s.info).find(|s| s.id == id) else {
-            return (Some(tr("gpui.taskSessionGone").to_owned()), false);
+            return Some(Fault { line: tr("gpui.taskSessionGone").to_owned(), held: Vec::new() });
         };
         let name = self.card_name(s);
-        if let Some(r) = send::held(self.ledger.rows(), id).first() {
-            let title = r.title.clone().unwrap_or_else(|| r.task.lines().next().unwrap_or_default().to_owned());
-            let line = i18n::fill(tr("gpui.taskHeld"), &[("name", &name), ("title", &title)]);
-            return (Some(line), true);
+        let held: Vec<&skiff_client::ledger::Row> = send::held(self.ledger.rows(), id)
+            .into_iter()
+            .filter(|r| Some(r.uid.as_str()) != pending)
+            .collect();
+        if !held.is_empty() {
+            // Every task Replace would close, by its title.
+            let tasks = held
+                .iter()
+                .map(|r| format!("“{}”", r.title.clone().unwrap_or_else(|| r.task.lines().next().unwrap_or_default().to_owned())))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let key = if held.len() == 1 { "gpui.taskHeld" } else { "gpui.taskHeldMany" };
+            let line = i18n::fill(tr(key), &[("name", &name), ("tasks", &tasks), ("n", &held.len().to_string())]);
+            return Some(Fault { line, held: held.iter().map(|r| r.uid.clone()).collect() });
         }
-        match s.state {
-            SessionState::Working => (Some(i18n::arg("gpui.taskWorking", "name", &name)), false),
-            SessionState::Waiting => (Some(i18n::arg("gpui.taskWaiting", "name", &name)), false),
-            _ => (None, false),
-        }
+        let line = match s.state {
+            SessionState::Working => i18n::arg("gpui.taskWorking", "name", &name),
+            SessionState::Waiting => i18n::arg("gpui.taskWaiting", "name", &name),
+            _ => return None,
+        };
+        Some(Fault { line, held: Vec::new() })
     }
 
-    /// The main button is off: a value is missing, or the target refuses.
+    /// The main button is off: a value is missing, a send runs, or the
+    /// target refuses now. The last send's error does not count.
     pub(crate) fn task_unavailable(&self) -> bool {
         let Some(d) = &self.task_dialog else { return false };
-        if d.busy || self.task_host_fault().is_some() {
+        if d.busy || self.task_fault().is_some() {
             return true;
         }
         match &d.mode {
-            Mode::Send { to } => to.is_none() || d.error.is_some() || self.input_text(K_TEXT).trim().is_empty(),
+            Mode::Send { to } => to.is_none() || d.pending.is_none() && self.input_text(K_TEXT).trim().is_empty(),
             Mode::New { project, kind, .. } => project.is_empty() || kind.is_empty() || !self.task_type_ok(kind),
+        }
+    }
+
+    /// The task field takes no edit while a send runs, or while a task row
+    /// of the draft waits to be sent again.
+    pub(crate) fn task_field_locked(&self, key: &str) -> bool {
+        key == K_TEXT && self.task_dialog.as_ref().is_some_and(|d| d.busy || d.pending.is_some())
+    }
+
+    /// The draft changed: a new send, with no last error and no operation.
+    pub(crate) fn task_edited(&mut self) {
+        if let Some(d) = &mut self.task_dialog
+            && !d.busy
+        {
+            d.error = None;
+            d.op = None;
         }
     }
 
@@ -416,7 +490,9 @@ impl Workspace {
             K_PROJECT => PROJECT_STOP,
             _ => TYPE_STOP,
         });
-        self.task_check();
+        // Another target or project is another send.
+        d.pending = None;
+        self.task_edited();
     }
 
     /// A picker's list closed: the keys go back to its trigger.
@@ -438,98 +514,108 @@ impl Workspace {
         if let Some(Dialog { mode: Mode::New { worktree, .. }, .. }) = &mut self.task_dialog {
             *worktree = PathBuf::from(value);
         }
+        self.task_edited();
     }
 
     // ---- Send ----
 
-    /// Ctrl+Enter, Send or Start. `replace`: Replace its task.
+    /// Ctrl+Enter, Send or Start. `replace`: Replace its task, for the
+    /// tasks the dialog shows now: their uids go with the send, and the CLI
+    /// refuses under the pane lock when the pane holds any other set.
     pub fn task_submit(&mut self, replace: bool, cx: &mut Context<Self>) {
         let Some(d) = &self.task_dialog else { return };
-        if d.busy {
+        if d.busy || self.task_host_fault().is_some() {
             return;
         }
-        if replace && !d.held {
-            return;
-        }
-        if !replace && self.task_unavailable() {
-            return;
-        }
-        if self.task_host_fault().is_some() {
-            return;
-        }
+        let confirmed = if replace {
+            match self.task_fault() {
+                Some(f) if !f.held.is_empty() => f.held,
+                _ => return,
+            }
+        } else {
+            if self.task_unavailable() {
+                return;
+            }
+            Vec::new()
+        };
         let text = self.input_text(K_TEXT).trim().to_owned();
         let conn = if self.remote() { self.ledger_connection().cloned() } else { None };
         if self.remote() && conn.is_none() {
             return;
         }
-        let socket = PathBuf::from(&self.socket);
-        let rt = self.rt.clone();
-        let work: Box<dyn FnOnce() -> Result<Done, Refusal> + Send> = match &d.mode {
-            Mode::Send { to: Some(target) } => {
+        let work = match (&d.mode, &d.pending) {
+            (Mode::Send { to: Some(_) }, Some(uid)) => Work::Send { to: To::Task(uid.clone()), text: String::new(), replace, confirmed },
+            (Mode::Send { to: Some(target) }, None) => {
                 let to = match target {
                     Target::Session(id) => To::Session(id.clone()),
                     Target::Skipper(key) => To::Skipper(
                         self.sched_skippers().into_iter().find(|c| c.0 == *key).map_or_else(|| key.clone(), |c| c.1),
                     ),
                 };
-                Box::new(move || match conn {
-                    Some(c) => {
-                        let to = match to {
-                            To::Session(session) => TaskTo::Session { session },
-                            To::Skipper(scope) => TaskTo::Skipper { scope },
-                        };
-                        rt.block_on(data::task_send(&c, to, text, replace)).map_err(host_words).map(|_| Done::Sent)
-                    }
-                    None => send::send(&cli()?, &socket, &to, &text, replace).map(|_| Done::Sent),
-                })
+                Work::Send { to, text, replace, confirmed }
             }
-            Mode::New { worktree, kind, .. } => {
-                let (worktree, kind) = (worktree.clone(), kind.clone());
-                crate::store::set("task_dialog_type", Some(&kind));
-                let task = (!text.is_empty()).then_some(text);
-                Box::new(move || match conn {
-                    Some(c) => rt
-                        .block_on(data::task_start(&c, worktree.display().to_string(), kind, task))
-                        .map(|s| Done::Started(s.id))
-                        .map_err(host_words),
-                    None => send::start(&cli()?, &socket, &worktree, &kind, task.as_deref()).map(Done::Started),
-                })
+            (Mode::New { worktree, kind, .. }, _) => {
+                crate::store::set("task_dialog_type", Some(kind));
+                Work::Start { worktree: worktree.clone(), kind: kind.clone(), task: (!text.is_empty()).then_some(text) }
             }
-            Mode::Send { to: None } => return,
+            (Mode::Send { to: None }, _) => return,
         };
-        if let Some(d) = &mut self.task_dialog {
-            d.busy = true;
+        let socket = PathBuf::from(&self.socket);
+        let rt = self.rt.clone();
+        let Some(d) = &mut self.task_dialog else { return };
+        d.busy = true;
+        d.error = None;
+        let op = conn.is_some().then(|| d.op.get_or_insert_with(new_op).clone());
+        self.bg(
+            cx,
+            move || match (conn, op) {
+                (Some(c), Some(op)) => match rt.block_on(data::task_run(&c, host_request(op, work))) {
+                    Ok(report) => (report, true),
+                    // No answer: the result is not known. The op stays for a retry.
+                    Err(e) => (TaskReport { error: Some(host_line(&e)), ..Default::default() }, matches!(e, Error::Invalid { .. } | Error::NotFound { .. })),
+                },
+                _ => (run_local(&socket, work), true),
+            },
+            |this, (report, known): (TaskReport, bool), cx| {
+                this.task_done(report, known);
+                cx.notify();
+            },
+        );
+    }
+
+    /// A send or a start ended. What it made is kept: a session it started
+    /// opens, a task row that waits is sent again by the next Send, and the
+    /// draft stays while nothing went in.
+    fn task_done(&mut self, report: TaskReport, known: bool) {
+        let Some(d) = &mut self.task_dialog else { return };
+        d.busy = false;
+        if known {
+            d.op = None;
         }
-        self.bg(cx, work, |this, result, cx| {
-            if let Some(d) = &mut this.task_dialog {
-                d.busy = false;
-            }
-            match result {
-                Ok(Done::Sent) => this.close_task_dialog(),
-                Ok(Done::Started(id)) => {
-                    this.close_task_dialog();
-                    this.task_show = Some(id);
-                    this.task_show_new();
-                }
-                Err(r) => {
-                    let held = matches!(r, Refusal::Held(_));
-                    // The CLI's line names uids and flags: the dialog's own words say it.
-                    let session = match this.task_dialog.as_ref().map(|d| &d.mode) {
-                        Some(Mode::Send { to: Some(Target::Session(id)) }) => Some(id.clone()),
-                        _ => None,
-                    };
-                    let line = match (&r, session) {
-                        (Refusal::Held(_), Some(id)) => this.session_fault(&id).0.unwrap_or_else(|| r.to_string()),
-                        _ => r.to_string(),
-                    };
-                    if let Some(d) = &mut this.task_dialog {
-                        d.held = held;
-                        d.error = Some(line);
-                    }
-                }
-            }
-            cx.notify();
+        let delivered = matches!(report.delivery, TaskDelivery::Sent | TaskDelivery::Blocked) && report.error.is_none();
+        let started = report.session.clone();
+        if let Some(id) = &started {
+            self.task_show = Some(id.clone());
+        }
+        let Some(d) = &mut self.task_dialog else { return };
+        let plain_start = matches!(d.mode, Mode::New { .. }) && started.is_some() && report.task.is_none() && report.error.is_none();
+        if delivered || plain_start {
+            self.close_task_dialog();
+            self.task_show_new();
+            return;
+        }
+        // A session that started: the rest of the draft goes to it.
+        if let Some(id) = started {
+            d.mode = Mode::Send { to: Some(Target::Session(id)) };
+        }
+        if report.delivery == TaskDelivery::Pending {
+            d.pending = report.task.clone();
+        }
+        d.error = Some(match (&report.error, report.delivery) {
+            (Some(e), _) => e.clone(),
+            (None, _) => tr("gpui.taskNotDelivered").to_owned(),
         });
+        self.task_show_new();
     }
 
     /// A session New session in project… started: it shows once skiffd lists it.
@@ -668,14 +754,18 @@ impl Workspace {
         let width = 480.;
         let inner = width - 40.;
         let mut body = div().flex_none().flex().flex_col().gap(px(6.)).px(px(20.)).pt(px(16.)).pb(px(16.));
-        let fault = self.task_host_fault().or_else(|| d.error.clone());
-        let error = fault.map(|words| {
+        // What turns Send off now, from the live state, then the last send's error.
+        let mut lines: Vec<String> = self.task_fault().map(|f| f.line).into_iter().collect();
+        lines.extend(d.error.clone().filter(|e| !lines.contains(e)));
+        let error = (!lines.is_empty()).then(|| {
             div()
                 .w_full()
+                .flex()
+                .flex_col()
                 .text_size(px(12.))
                 .line_height(px(18.))
                 .text_color(rgb(t.error_text))
-                .child(words)
+                .children(lines.into_iter().map(|l| div().child(l)))
                 .into_any_element()
         });
         let (title, action) = match &d.mode {
@@ -708,7 +798,7 @@ impl Workspace {
                     .child(div().h(px(6.)))
                     .child(self.task_label(tr("gpui.taskText")))
                     .child(self.task_text_box(window, cx));
-                (tr("gpui.taskSendTitle"), tr("gpui.taskSend"))
+                (tr("gpui.taskSendTitle"), if d.pending.is_some() { tr("gpui.taskSendAgain") } else { tr("gpui.taskSend") })
             }
             Mode::New { project, worktree, kind } => {
                 let p = self.projects.iter().find(|p| p.name == *project);
@@ -795,9 +885,11 @@ impl Workspace {
                     .child(enter),
             )
             .child(words);
-        let replace = (d.held && matches!(d.mode, Mode::Send { .. })).then(|| {
+        let held = self.task_fault().map_or(0, |f| f.held.len());
+        let replace = (held > 0 && matches!(d.mode, Mode::Send { .. })).then(|| {
             let pressed = crate::tree::rgba_of(t.text, 0.14);
-            crate::prompt::foot_button("task-replace", REPLACE, tr("gpui.taskReplace"), t, cx)
+            let words = if held == 1 { tr("gpui.taskReplace") } else { tr("gpui.taskReplaceAll") };
+            crate::prompt::foot_button("task-replace", REPLACE, words, t, cx)
                 .flex_none()
                 .px(px(12.))
                 .disabled(d.busy)
