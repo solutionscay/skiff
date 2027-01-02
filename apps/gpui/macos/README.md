@@ -34,8 +34,9 @@ Run `bash apps/gpui/macos/sign-manifest.sh FILE` on the final Linux manifest.
 It writes a base64 Ed25519 signature to `FILE.sig`. Both scripts use
 `sign_update` and verify the result with CryptoKit before export.
 
-GPUI starts Sparkle on the AppKit thread. The shared menu calls
-`crate::macos_update::check_for_updates()`. Local builds need no Sparkle SDK.
+GPUI starts Sparkle on the AppKit thread. The hourly check updates the badge.
+Help and the badge use a background check or a prepared update. Skiff's
+confirmation sends the install choice to Sparkle. Local builds need no Sparkle SDK.
 Only the release app checks the `gpui-channel/appcast.xml` feed. Each entry
 points to a ZIP on its versioned GPUI release. Promote the feed only after
 explicit publication.

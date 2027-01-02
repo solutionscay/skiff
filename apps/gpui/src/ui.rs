@@ -171,10 +171,12 @@ pub enum Act {
     /// Help › Report an issue: the issue page, in the browser.
     ReportIssue,
     AskInstallCli,
-    InstallCli,
+    InstallCli(Vec<crate::menubar::Replacement>),
     ToggleTrace,
     CopyReport,
     CheckUpdates,
+    #[cfg(target_os = "macos")]
+    InstallUpdate,
     /// Help › Open projects.toml: the file, in the system's app for it.
     OpenConfig,
     /// Add project: a project the daemon knows that this list does not show, or a folder to pick.
@@ -1011,11 +1013,11 @@ impl Workspace {
             #[cfg(target_os = "linux")]
             Act::CheckUpdates => self.check_for_updates(cx),
             #[cfg(target_os = "macos")]
-            Act::CheckUpdates => {
-                crate::macos_update::check_for_updates();
-            }
+            Act::CheckUpdates => self.check_for_updates(),
+            #[cfg(target_os = "macos")]
+            Act::InstallUpdate => crate::macos_update::reply(true),
             Act::AskInstallCli => self.ask_install_cli(),
-            Act::InstallCli => self.install_cli(cx),
+            Act::InstallCli(links) => self.install_cli(links, cx),
             Act::ReportIssue | Act::OpenConfig if !cfg!(debug_assertions) => {
                 let issue = act == Act::ReportIssue;
                 self.bg(

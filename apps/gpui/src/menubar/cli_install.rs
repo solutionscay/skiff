@@ -1,5 +1,5 @@
-//! Only the confirmed Help action writes a link. Never reclaim a command,
-//! even a broken link or a different installation of Skiff.
+//! Only the confirmed Help action writes a link. On macOS it can
+//! replace the Classic and broken links named in the dialog.
 use crate::{i18n::local, launch::Mode};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -50,19 +50,52 @@ pub(super) fn on_path(dest: &Path) -> bool {
     search_path().any(|dir| dest.parent() == Some(dir.as_path()))
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacement {
+    pub(super) path: PathBuf,
+    target: PathBuf,
+    pub(super) broken: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn replaceable(path: &Path) -> Option<Replacement> {
+    let target = path.read_link().ok()?;
+    let broken = match path.canonicalize() {
+        Ok(real) if real.ends_with("Skiff.app/Contents/MacOS/skiff") => false,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+        _ => return None,
+    };
+    Some(Replacement {
+        path: path.into(),
+        target,
+        broken,
+    })
+}
+
+pub(super) fn replacements() -> Vec<Replacement> {
+    #[cfg(target_os = "macos")]
+    return ["/usr/local/bin/skiff", "/opt/homebrew/bin/skiff"]
+        .into_iter()
+        .filter_map(|path| replaceable(Path::new(path)))
+        .collect();
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
 // Also check common shell locations missing from a desktop launcher's PATH.
 // Do not run an unknown command to identify it.
 fn existing(
     bundled: &Path,
     target: &Path,
     dirs: impl Iterator<Item = PathBuf>,
+    replacements: &[Replacement],
 ) -> Result<Option<PathBuf>> {
     let mut current = None;
     for dir in dirs {
         let dest = dir.join("skiff");
         // skiffd prepends its private bin folder in a pane. It does not
         // put the command on PATH in an external shell.
-        if dest == bundled || dest == target {
+        if dest == bundled || dest == target || replacements.iter().any(|link| link.path == dest) {
             continue;
         }
         match dest.symlink_metadata() {
@@ -85,7 +118,7 @@ fn existing(
     Ok(current)
 }
 
-pub(super) fn install(bundled: PathBuf) -> Result<PathBuf> {
+pub(super) fn install(bundled: PathBuf, replacements: Vec<Replacement>) -> Result<PathBuf> {
     let user = dirs::home_dir()
         .filter(|p| p.is_absolute())
         .context("HOME")?
@@ -108,10 +141,17 @@ pub(super) fn install(bundled: PathBuf) -> Result<PathBuf> {
     #[cfg(not(target_os = "linux"))]
     let target = bundled.clone();
 
-    let current = existing(&bundled, &target, dirs.into_iter())?;
+    let current = existing(&bundled, &target, dirs.into_iter(), &replacements)?;
     #[cfg(target_os = "linux")]
     if target != bundled {
         persist(&bundled, &target)?;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(first) = replacements.first() {
+        for link in &replacements {
+            replace_mac(&target, link).with_context(|| link.path.display().to_string())?;
+        }
+        return Ok(first.path.clone());
     }
     if let Some(path) = current {
         return Ok(path);
@@ -195,4 +235,89 @@ fn install_mac(target: &Path, bin: &Path, user: &Path) -> Result<PathBuf> {
     );
     ensure!(fs::read_link(&dest)? == target, "{}", dest.display());
     Ok(dest)
+}
+
+// Check again after confirmation and inside the privileged command. Never
+// force ln: if a new entry appears, leave it alone.
+#[cfg(any(target_os = "macos", test))]
+fn replace_mac(target: &Path, link: &Replacement) -> Result<()> {
+    let dest = &link.path;
+    let expected = &link.target;
+    ensure!(
+        replaceable(dest).as_ref() == Some(link),
+        "{}",
+        dest.display()
+    );
+    let script = r#"on run argv
+        set src to quoted form of (item 1 of argv)
+        set dst to quoted form of (item 2 of argv)
+        set previousLink to quoted form of (item 3 of argv)
+        set checkLink to "d=" & dst & " && test -L \"$d\" && test \"$(/usr/bin/readlink \"$d\")\" = " & previousLink
+        if item 4 of argv is "broken" then set checkLink to checkLink & " && test ! -e \"$d\""
+        set restoreLink to "/bin/ln -s " & previousLink & " \"$d\"; exit 1"
+        do shell script (checkLink & " && /bin/rm \"$d\" && (/bin/ln -s " & src & " \"$d\" || { " & restoreLink & "; })") with administrator privileges
+    end run"#;
+    match fs::remove_file(dest) {
+        Ok(()) => {
+            if let Err(error) = symlink(target, dest) {
+                let _ = symlink(expected, dest);
+                return Err(error.into());
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let output = std::process::Command::new("/usr/bin/osascript")
+                .arg("-e")
+                .arg(script)
+                .arg(target)
+                .arg(dest)
+                .arg(expected)
+                .arg(if link.broken { "broken" } else { "classic" })
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Err(e) => return Err(e.into()),
+    }
+    ensure!(dest.read_link()? == target, "{}", dest.display());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn only_classic_and_dangling_links_are_replaceable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("skiff");
+    let gpui = tmp.path().join("gpui");
+    fs::File::create(&gpui).unwrap();
+    let classic = Path::new("Skiff.app/Contents/MacOS/skiff");
+    let other = Path::new("OtherSkiff.app/Contents/MacOS/skiff");
+    for path in [classic, other] {
+        let file = tmp.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::File::create(file).unwrap();
+    }
+
+    for path in [classic, Path::new("missing")] {
+        symlink(path, &dest).unwrap();
+        let link = replaceable(&dest).unwrap();
+        assert_eq!(link.broken, path != classic);
+        replace_mac(&gpui, &link).unwrap();
+        assert_eq!(dest.read_link().unwrap(), gpui);
+        fs::remove_file(&dest).unwrap();
+    }
+
+    // The command changes while the dialog is open.
+    symlink(classic, &dest).unwrap();
+    let confirmed = replaceable(&dest).unwrap();
+    fs::remove_file(&dest).unwrap();
+    symlink(other, &dest).unwrap();
+    assert!(replace_mac(&gpui, &confirmed).is_err());
+    assert_eq!(dest.read_link().unwrap(), other);
+    fs::remove_file(&dest).unwrap();
+    fs::File::create(&dest).unwrap();
+    assert!(replace_mac(&gpui, &confirmed).is_err());
+    assert!(dest.symlink_metadata().unwrap().is_file());
 }
