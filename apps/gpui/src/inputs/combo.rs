@@ -882,7 +882,18 @@ impl Workspace {
                             search,
                             cx,
                         )
-                        .flex_1(),
+                        .flex_1()
+                        // In a dialog the Kit input's Enter and Escape stop at the
+                        // field: the dialog's picker keys take them, as in a Settings row.
+                        .when(crate::task_dialog::picks(field), |d| {
+                            d.capture_action(cx.listener(|this, a: &Enter, window, cx| {
+                                let m = gpui::Modifiers { control: a.secondary && !cfg!(target_os = "macos"), platform: a.secondary && cfg!(target_os = "macos"), ..Default::default() };
+                                this.input_own_key_with("enter", m, window, cx);
+                            }))
+                            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                                this.input_own_key_with("escape", gpui::Modifiers::default(), window, cx);
+                            }))
+                        }),
                     );
                 popup.content(
                     div()

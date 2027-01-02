@@ -141,6 +141,7 @@
 "apps/gpui/src/mission/schedules/marks.rs" = { access = "skiff_client::schedule", reason = "Displays recorded schedule runs." }
 "apps/gpui/src/mission/schedules/names.rs" = { access = "skiff_client::schedule", reason = "Displays the owner, name and cadence of a schedule the selected Host gave." }
 "apps/gpui/src/mission/schedules.rs" = { access = "ledger skiff_client skiff_client::schedule skiff_core::session skipper", reason = "Builds schedule lanes from the selected Host’s task and Skipper data." }
+"apps/gpui/src/task_dialog.rs" = { access = "env::current_exe is_file ledger skiff_client skiff_core::session skipper", reason = "Send task and New session run the skiff CLI beside this app for This computer only; a remote Host gets task_send through HostConnection." }
 "apps/gpui/src/mission.rs" = { access = "config ledger libc skiff_client::ledger skiff_core::config skiff_core::project skiff_core::session skipper", reason = "Assembles Host views, local task summaries and display times for Mission control." }
 "apps/gpui/src/native_menu.rs" = { access = "ledger", reason = "Maps Ledger actions into native menu entries." }
 "apps/gpui/src/notify.rs" = { access = "process skiff_core::session", reason = "Uses desktop notification services for session events." }

@@ -667,11 +667,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let modifiers = Modifiers {
+            shift,
+            ..Default::default()
+        };
+        self.input_own_key_with(key, modifiers, window, cx);
+    }
+
+    /// [`Self::input_own_key`] with these modifiers held.
+    pub(crate) fn input_own_key_with(
+        &mut self,
+        key: &str,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keystroke = Keystroke {
-            modifiers: Modifiers {
-                shift,
-                ..Default::default()
-            },
+            modifiers,
             key: key.to_owned(),
             key_char: None,
         };

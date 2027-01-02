@@ -606,7 +606,19 @@ impl Workspace {
             front: true,
             disabled: self.task_dialog.as_ref().is_some_and(|d| d.busy),
         };
-        div().h(px(32.)).w_full().child(self.pick_box(field, label, search, p, cx)).into_any_element()
+        div()
+            .h(px(32.))
+            .w_full()
+            // The Combobox confirms Ctrl+Enter on its trigger: here it is the dialog's send.
+            .capture_action(cx.listener(|this, a: &gpui::base::actions::Confirm, _, cx| {
+                if a.secondary {
+                    this.task_submit(false, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .child(self.pick_box(field, label, search, p, cx))
+            .into_any_element()
     }
 
     fn task_text_box(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -624,6 +636,27 @@ impl Workspace {
             .bg(self.field_fill())
             .border_1()
             .border_color(if self.input_focused(K_TEXT) { rgb(t.text_3).into() } else { gpui::transparent_black() })
+            // A press anywhere in the box gives the task field the keys.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.input_focus = Some(K_TEXT.to_owned());
+                    cx.notify();
+                }),
+            )
+            // Ctrl+Enter sends from the task; Enter adds a line. Escape closes the dialog.
+            .capture_action(cx.listener(|this, a: &gpui::base::input::Enter, _, cx| {
+                if a.secondary {
+                    this.task_submit(false, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui::base::input::Escape, _, cx| {
+                this.dialog_cancel();
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .child(self.input_el(K_TEXT, look, t.text, tr("gpui.taskPlaceholder"), window, cx))
             .into_any_element()
     }
@@ -638,9 +671,7 @@ impl Workspace {
         let fault = self.task_host_fault().or_else(|| d.error.clone());
         let error = fault.map(|words| {
             div()
-                .flex()
-                .items_start()
-                .gap(px(6.))
+                .w_full()
                 .text_size(px(12.))
                 .line_height(px(18.))
                 .text_color(rgb(t.error_text))
@@ -706,7 +737,7 @@ impl Workspace {
                                     .flex_col()
                                     .gap(px(6.))
                                     .child(self.task_label(tr("gpui.taskWorktree")))
-                                    .child(div().h(px(32.)).child(self.set_picker(
+                                    .child(div().h(px(32.)).rounded(px(6.)).bg(self.field_fill()).border_1().border_color(rgb(t.rule)).child(self.set_picker(
                                         K_WORKTREE,
                                         tr("gpui.taskWorktree"),
                                         &shown,
@@ -778,6 +809,10 @@ impl Workspace {
                     cx.notify();
                 }))
         });
-        Some(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).child(hint).children(replace).into_any_element())
+        // Replace takes the hint's place: the foot has room for one.
+        Some(match replace {
+            Some(button) => div().flex_1().min_w_0().flex().items_center().child(button).into_any_element(),
+            None => hint.into_any_element(),
+        })
     }
 }
