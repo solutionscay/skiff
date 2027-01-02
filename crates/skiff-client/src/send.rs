@@ -102,7 +102,8 @@ pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confi
         Ok((code, out, err)) => {
             let mut r = send_report(code, &out, &err);
             if let To::Task { uid, pane, generation } = to {
-                r.task.get_or_insert_with(|| uid.clone());
+                // The requested uid names the row: never one read from output.
+                r.task = Some(uid.clone());
                 r.pane = Some(pane.clone());
                 r.generation = *generation;
             }
@@ -194,17 +195,26 @@ fn takes_json(cli: &Path, to: &To) -> bool {
         To::Skipper(_) => "handoff",
         To::Task { .. } => "send",
     };
+    // No color: a forced color puts an escape before each option.
     Command::new(cli)
         .args(["ledger", sub, "--help"])
+        .env("NO_COLOR", "1")
+        .env_remove("CLICOLOR_FORCE")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).lines().any(|l| l.trim_start().starts_with("--json")))
+        .is_ok_and(|o| o.status.success() && help_names_json(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// True when an option line of `help` starts with the token `--json`.
+fn help_names_json(help: &str) -> bool {
+    help.lines().any(|l| l.split_whitespace().next() == Some("--json"))
 }
 
 /// The row `ledger add --json` or `handoff --json` added: the last
-/// stdout line, one JSON document. Without it, only the `uid` line counts:
-/// no pane and no generation.
+/// stdout line, one JSON document. Without it (plain output), only the
+/// uid on the line right after the `id N` line counts, if it is 8 hex
+/// characters: no pane and no generation.
 #[derive(Debug, Default, PartialEq)]
 struct Added {
     uid: Option<String>,
@@ -215,15 +225,22 @@ struct Added {
 
 fn added_of(out: &str) -> Added {
     let Some(doc) = out.lines().rev().map(str::trim).find(|l| !l.is_empty()).and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok()) else {
-        return Added { uid: line_of(out, "uid "), ..Added::default() };
+        return Added { uid: plain_uid(out), ..Added::default() };
     };
     let text = |k: &str| doc[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
     Added { uid: text("uid"), pane: text("pane"), generation: doc["generation"].as_i64(), reason: text("reason") }
 }
 
-/// The value of the first stdout line that starts with `key`.
-fn line_of(out: &str, key: &str) -> Option<String> {
-    out.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+/// The uid of plain `add` or `handoff` output: the line after `id N`. A
+/// stop line before it, such as a session name, never counts.
+fn plain_uid(out: &str) -> Option<String> {
+    let lines: Vec<&str> = out.lines().collect();
+    lines.windows(2).find_map(|w| {
+        let id = w[0].strip_prefix("id ")?;
+        let uid = w[1].strip_prefix("uid ")?;
+        let ok = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && uid.len() == 8 && uid.bytes().all(|b| b.is_ascii_hexdigit());
+        ok.then(|| uid.to_owned())
+    })
 }
 
 /// What an exit code means for the person. 8 and 11: the text is in the
@@ -364,6 +381,9 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--expect-pane", "p1"]));
         assert!(args.contains(&"--expect-gen=3".to_owned()));
         assert!(args.windows(2).any(|w| w == ["--expect-task", "-"]));
+        // The probe takes the option token only, never a word in its text.
+        assert!(help_names_json("Options:\n      --json    Print one JSON line last\n"));
+        assert!(!help_names_json("      --person  as --json does\n  \u{1b}[1m--json\u{1b}[0m  x\n"));
         let r = send_report(1, "{\"uid\":null,\"code\":1,\"reason\":\"changed\"}\n", "skiff: task aa000001 changed since it was shown: it goes to p2");
         assert!(r.changed);
     }
@@ -393,6 +413,9 @@ mod tests {
         assert_eq!(added_of(out), Added { uid: Some("ee000001".into()), pane: Some("p9".into()), generation: Some(11), reason: None });
         let old = "id 4\nuid ee000001\nfolder /f\nresult /f/result.md\npane p9\ngeneration 11\n";
         assert_eq!(added_of(old), Added { uid: Some("ee000001".into()), ..Added::default() });
+        let named = "uid x (ab12): the turn stopped (end: closed). The session runs.\nid 5\nuid ee000002\nfolder /f\n";
+        assert_eq!(added_of(named).uid.as_deref(), Some("ee000002"));
+        assert_eq!(added_of("id 5\nuid not-a-uid\n").uid, None);
     }
 
     /// Words in stderr never clear a pending task: a ledger folder named
