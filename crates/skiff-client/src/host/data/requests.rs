@@ -347,6 +347,21 @@ pub async fn usage_read(c: &HostConnection, refresh: UsageRefresh) -> Result<Vec
     }
 }
 
+/// Dropping the sender (another save or closing Settings) stops the private PTY.
+pub async fn check_task(c: &HostConnection, name: String, cancel: tokio::sync::oneshot::Receiver<()>) -> Result<(), Error> {
+    let token = uuid::Uuid::new_v4().to_string();
+    let start = Request::CheckTask { token: token.clone(), name: Some(name) };
+    let result = tokio::select! {
+        biased;
+        _ = cancel => Ok(()),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => Err(Error::TimedOut),
+        result = c.request(start) => return result.map(|_| ()),
+    };
+    let stop = c.request(Request::CheckTask { token, name: None });
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(250), stop).await;
+    result
+}
+
 /// Recent and the Host's git repositories under home (`folders@1`).
 pub async fn folder_places(c: &HostConnection) -> Result<FolderPlaces, Error> {
     match c.request(Request::FolderPlaces).await? {

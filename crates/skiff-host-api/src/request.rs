@@ -221,6 +221,9 @@ pub enum Request {
     /// Answers `programs`: the names of the executable files in `path`, a
     /// full Host path, sorted. A path that is not a folder is `not_found`.
     ProgramList { path: String },
+    /// Start a saved task type without input. None cancels this token.
+    CheckTask { token: String, name: Option<String> },
+
     ResolvePrograms { names: Vec<String> },
     /// Answers `usage` with each agent's last usage values, and starts the
     /// reads `refresh` asks for. It never waits for a read.

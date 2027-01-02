@@ -236,7 +236,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
                 debug: Some(cfg!(debug_assertions)),
                 identity: crate::identity::get(),
                 features: {
-                    let mut features = vec![skiff_core::protocol::FEATURE_PROGRAM_STATUS.to_string()];
+                    let mut features = vec![skiff_core::protocol::FEATURE_PROGRAM_STATUS.to_string(), skiff_core::protocol::FEATURE_TASK_CHECK.to_string()];
                     if crate::events::serves() {
                         features.push(skiff_core::events::FEATURE.into());
                     }
@@ -288,6 +288,7 @@ pub async fn handle(stream: UnixStream, pool: Arc<SessionPool>) -> Result<()> {
             Request::DaemonMetrics => Response::DaemonMetrics { metrics: pool.metrics() },
             req @ (Request::CreateSession { .. }
             | Request::ResolvePrograms { .. }
+            | Request::CheckTask { .. }
             | Request::ListAgents
             | Request::ListAgentSessions { .. }
             | Request::Coordinator { .. }) => {

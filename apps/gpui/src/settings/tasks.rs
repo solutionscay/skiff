@@ -2,7 +2,7 @@
 //! and `appearance/rowTable.ts` draw it: one row for each task type with its
 //! name, agent, model and instruction file, and Add task type… in the head.
 use crate::i18n;
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder,
@@ -57,6 +57,9 @@ pub struct State {
     error: Option<String>,
     /// Edit faults, by type: one line under the type's row.
     type_errors: Vec<(String, String)>,
+    /// Dropping the last sender cancels the check on its original Host.
+    checks: HashMap<String, Arc<tokio::sync::oneshot::Sender<()>>>,
+    warnings: HashMap<String, String>,
     /// The row of a new task type shows.
     adding: bool,
 }
@@ -279,6 +282,27 @@ impl Workspace {
     /// Saves one change, then reads the task types again.
     fn edit_tasks(&mut self, edit: Edit, cx: &mut Context<Self>) {
         let adds = matches!(edit, Edit::Add(..));
+        let (old, saved) = match &edit {
+            Edit::Add(name, _) | Edit::Set(name, ..) => (name.clone(), Some(name.clone())),
+            Edit::Rename(from, to) => (from.clone(), Some(to.clone())),
+            Edit::Remove(name, _) => (name.clone(), None),
+        };
+        let done = move |this: &mut Self, result: Read, cx: &mut Context<Self>| {
+            let ok = result.is_ok();
+            this.tasks_edited(adds, result);
+            if ok {
+                if let Some(s) = &mut this.settings {
+                    s.tasks.checks.remove(&old);
+                    s.tasks.warnings.remove(&old);
+                }
+                if let Some(name) = saved {
+                    this.check_saved_task(name, cx);
+                }
+            } else if this.remote() {
+                // A refused change can mean the Host's rows moved on.
+                this.open_tasks(false, cx);
+            }
+        };
         if self.remote() {
             let Some(c) = self.host_can(Capability::skipper_config()) else {
                 return self.tasks_settle(None);
@@ -292,20 +316,52 @@ impl Workspace {
                         .map(host_rows)
                         .map_err(data::message)
                 },
-                move |this, result: Read, cx| {
-                    let failed = result.is_err();
-                    this.tasks_edited(adds, result);
-                    // A refused change can mean the Host's rows moved on.
-                    if failed {
-                        this.open_tasks(false, cx);
-                    }
-                },
+                done,
             );
         }
         self.bg(
             cx,
             move || apply(&edit).map_err(fail).and_then(|_| read()),
-            move |this, result: Read, _| this.tasks_edited(adds, result),
+            done,
+        );
+    }
+
+    fn check_saved_task(&mut self, name: String, cx: &mut Context<Self>) {
+        let remote = self.remote();
+        let host = self.host_data();
+        let local = self.connection.local_host.clone();
+        let Some(s) = &mut self.settings else { return };
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        let cancel = Arc::new(cancel);
+        let current = Arc::downgrade(&cancel);
+        s.tasks.checks.insert(name.clone(), cancel);
+        let key = name.clone();
+        let rt = self.rt.clone();
+        self.bg(
+            cx,
+            move || rt.block_on(async move {
+                let c = if remote {
+                    host
+                } else if let Some(local) = local {
+                    Some(local.connection().await?)
+                } else {
+                    None
+                };
+                let c = c.ok_or_else(|| data::message(skiff_host_api::Error::TransportLost))?;
+                data::check_task(&c, name, cancelled).await.map_err(data::message)
+            }),
+            move |this, result, _| {
+                // A later save, removal or Settings close invalidates this reply.
+                if current.upgrade().is_none() {
+                    return;
+                }
+                if let Some(s) = &mut this.settings {
+                    s.tasks.checks.remove(&key);
+                    if let Err(error) = result {
+                        s.tasks.warnings.insert(key, error);
+                    }
+                }
+            },
         );
     }
 
@@ -690,6 +746,9 @@ impl Workspace {
         for (i, row) in tasks.iter().enumerate() {
             let (task, _) = row;
             rows.push(self.task_row(i + 2, row, window, cx));
+            if let Some(why) = state.and_then(|s| s.warnings.get(&task.name)) {
+                rows.push(self.set_error(&i18n::arg("gpui.taskCheckWarning", "error", why)));
+            }
             // One error row under the row it is about.
             for (_, why) in type_errors.iter().filter(|e| e.0 == task.name) {
                 rows.push(self.set_error(why));
@@ -701,6 +760,7 @@ impl Workspace {
         }
         let mut rows = vec![
             head,
+            self.set_note(tr("gpui.taskCheckNote")),
             self.settings_table(
                 "tasks",
                 &[

@@ -67,6 +67,7 @@ pub fn capabilities() -> Vec<Capability> {
         Capability::agent_programs(),
         Capability::program_paths(),
         Capability::agent_usage(),
+        Capability::task_check(),
         Capability::drops(),
         Capability::drops_limit(),
         Capability::image_cache(),
@@ -140,6 +141,18 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
             Ok(Err(e)) => Err(Error::OperationFailed { message: e.to_string() }),
             Err(_) => Err(Error::TimedOut),
         };
+    }
+    if let Request::CheckTask { token, name } = request {
+        let check = async {
+            let client = skipper::connect().await?;
+            let info = client.daemon_info().await.map_err(failed)?;
+            if !info.features.iter().any(|f| f == skiff_core::protocol::FEATURE_TASK_CHECK) {
+                return Err(Error::UnsupportedCapability { capability });
+            }
+            client.check_task(token, name).await.map_err(failed)?;
+            Ok(Response::Ok)
+        };
+        return tokio::time::timeout(std::time::Duration::from_secs(3), check).await.map_err(|_| Error::TimedOut)?;
     }
     if let Request::UsageRead { refresh } = request {
         return Ok(Response::Usage { agents: usage::answer(refresh).await? });

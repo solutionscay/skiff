@@ -40,6 +40,7 @@ mod launch;
 mod lifecycle;
 mod output;
 mod peek_owners;
+mod task_check;
 mod persistence;
 mod publish;
 mod registry;
@@ -401,6 +402,7 @@ pub struct SessionPool {
     watchers: Mutex<HashMap<(u64, SessionId), Watcher>>,
     /// Which app runs have a connection here, for peek sessions.
     peek_owners: Mutex<PeekOwners>,
+    task_checks: Mutex<std::collections::HashSet<String>>,
 }
 
 /// One connection's [`Request::Watching`] registration.
@@ -434,6 +436,7 @@ impl Default for SessionPool {
             coordinator: Mutex::new(None),
             started_at: AtomicU64::new(now_ms()),
             watchers: Mutex::new(HashMap::new()),
+            task_checks: Mutex::default(),
             peek_owners: Mutex::new(PeekOwners::new(Instant::now())),
         }
     }

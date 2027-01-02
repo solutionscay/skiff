@@ -179,6 +179,9 @@ pub enum Request {
     },
     /// The known agent CLIs, installed and enabled.
     ListAgents,
+    /// Start a saved task type without input. None cancels this token.
+    CheckTask { token: String, name: Option<String> },
+
     /// Resolve executable files without starting a shell or expanding aliases.
     ResolvePrograms { names: Vec<String> },
     /// Runs an agent's own session list command in a folder, for the
@@ -300,6 +303,7 @@ pub struct Envelope {
 
 /// The daemon reads OSC 7501 and fills [`crate::session::SessionInfo::program_status`].
 pub const FEATURE_PROGRAM_STATUS: &str = "program_status@1";
+pub const FEATURE_TASK_CHECK: &str = "task_check@1";
 
 /// Whether a session missing from the list has closed. Only [`Self::Loaded`]
 /// says so. After [`Self::Failed`] the daemon lost track of the sessions it
@@ -534,6 +538,7 @@ impl Request {
             Request::Screen { .. } => "screen",
             Request::Kill { .. } => "kill",
             Request::ResolvePrograms { .. } => "resolve_programs",
+            Request::CheckTask { .. } => "check_task",
             Request::ListAgents => "list_agents",
             Request::ListAgentSessions { .. } => "list_agent_sessions",
             Request::ListGroups => "list_groups",
