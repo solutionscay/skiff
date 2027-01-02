@@ -251,7 +251,7 @@ pub struct Place<'a> {
 /// `new --task`: the session starts, and once its agent is ready, the task
 /// goes in as a ledger task, as `ledger add --send --enter` does. The exit
 /// code is `send`'s.
-pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Place<'_>, task: String, person: bool) -> Result<i32> {
+pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Place<'_>, task: String, person: bool, exact_session: bool) -> Result<i32> {
     if o.agent.is_none() && o.task_type.is_none() {
         anyhow::bail!("--task needs --type or --agent. Nothing started");
     }
@@ -265,7 +265,7 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
     let info = if json { create_quiet(c, o, &at).await? } else { create(c, o, &at).await? };
     let mut inserted = None;
     let sent = async {
-        let generation = crate::ledger::send_generation(&info)?;
+        let expect_gen = exact_session.then(|| crate::ledger::send_generation(&info)).transpose()?;
         crate::skipper::ready(c, &info.id).await?;
         let add = crate::args::LedgerCmd::Add {
             pane: Some(info.id.clone()),
@@ -284,7 +284,7 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
             shell: false,
             replace: false,
             confirmed: Vec::new(),
-            expect_gen: Some(generation),
+            expect_gen,
             json: false,
         };
         crate::ledger::run_adding(socket, add, person, &mut inserted).await
@@ -300,8 +300,13 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         let file = skiff_client::ledger::path().ok()?;
         skiff_client::ledger::by_uid(&file, uid).ok().flatten().map(|r| r.state)
     });
-    let reason = sent.as_ref().err().and_then(crate::ledger::refusal_reason);
-    let doc = serde_json::json!({ "reason": reason, "delivery": crate::ledger::conflict_delivery(reason), "session": info, "task": task, "code": code, "error": error });
+    let doc = if exact_session {
+        let reason = sent.as_ref().err().and_then(crate::ledger::refusal_reason);
+        serde_json::json!({ "reason": reason, "delivery": crate::ledger::conflict_delivery(reason), "session": info, "task": task, "code": code, "error": error })
+    } else {
+        let task = inserted.as_ref().map(|i| serde_json::json!({ "uid": i.uid, "state": task["state"] }));
+        serde_json::json!({ "session": info, "task": task, "code": code, "error": error })
+    };
     print::json(&doc)?;
     Ok(code)
 }

@@ -28,7 +28,7 @@ use skiff_core::session::SessionInfo;
 use super::paths::new_uid;
 use super::read::{full_list, one, project_of};
 use super::schema::{open, open_at, NOW};
-use super::write::{check_send, check_writer, insert_in, message, read_stdin, scope, send_row, settle_last_send, New, Scope, SendOpts, SAME_SEND};
+use super::write::{check_writer, insert, insert_in, message, read_stdin, scope, send_row, New, Scope, SendOpts};
 use skiff_client::skipper;
 use crate::clock::clock;
 use crate::{resolve, ScheduleCmd, ScheduleGate, ScheduleSpec, ScheduleTarget};
@@ -571,51 +571,32 @@ enum Step {
     Pending,
 }
 
-/// Retry an edited step on the next tick, under its current pane lock.
+/// Sends the agent step `row`. A send that cannot go now (the session works,
+/// waits, or took input after the check) keeps it pending. Any other refusal ends
+/// the step: done, failed, so it holds no work open.
 async fn deliver(socket: &Path, db: &Connection, row: &Row, text: Option<String>) -> Result<Step> {
-    let lock = row.pane_id.as_deref().context("the schedule step has no pane")
-        .and_then(|pane| super::write::pane_lock(&path()?, pane));
-    let _lock = match lock {
-        Ok(lock) => lock,
-        Err(e) => return step_outcome(db, row, Err(e)),
-    };
-    if let Err(e) = check_send(db, row) {
-        return step_outcome(db, row, Err(e));
+    let _lock = super::write::pane_lock(&path()?, row.pane_id.as_deref().context("the schedule step has no pane")?)?;
+    let current = one(db, &row.uid)?;
+    if current.state != "pending" {
+        return Ok(Step::Sent);
     }
     if !db.query_row("SELECT EXISTS(SELECT 1 FROM schedules WHERE active_run=?1 AND paused_at IS NULL AND stop_reason IS NULL)",
-        [&row.parent], |r| r.get::<_, bool>(0))? {
+        [&current.parent], |r| r.get::<_, bool>(0))? {
         return Ok(Step::Pending);
     }
-    // A previous attempt may have reached the pane before the row changed.
-    match settle_last_send(db, row) {
-        Ok(true) => return Ok(Step::Sent),
-        Err(e) => {
-            eprintln!("skiff: schedule step {}: {e:#}", row.uid);
-            return Ok(Step::Pending);
-        }
-        Ok(false) => {}
-    }
-    let sent = send_row(socket, db, row, SendOpts { text: text.into_iter().collect(), enter: true, shell: false, expect: None }).await;
-    step_outcome(db, row, sent)
-}
-
-fn step_outcome(db: &Connection, row: &Row, sent: Result<i32>) -> Result<Step> {
-    let e = match sent {
+    let sent = send_row(socket, db, &current, SendOpts { text: text.into_iter().collect(), enter: true, shell: false, expect: None }).await;
+    let refused = match sent {
+        // 8 and 11 typed into the pane and set it to need the person.
         Ok(0 | 8 | 11) => return Ok(Step::Sent),
         Ok(3 | 4 | 9) => return Ok(Step::Pending),
         Ok(c) => anyhow::anyhow!("the send was refused (exit {c})"),
-        Err(e) if super::refusal_reason(&e) == Some("changed") => return Ok(Step::Pending),
-        Err(e) if super::conflict_delivery(super::refusal_reason(&e)).is_some() => return Ok(Step::Sent),
         Err(e) => e,
     };
-    let closed = db.execute(
-        &format!("UPDATE tasks SET state = 'done', outcome = ?7, reported_at = {NOW}, updated_at = {NOW} WHERE {SAME_SEND} AND state = 'pending'"),
-        params![row.id, row.uid, row.state, row.pane_id, row.pane_gen, row.task, FAILED],
+    db.execute(
+        &format!("UPDATE tasks SET state = 'done', outcome = ?2, reported_at = {NOW}, updated_at = {NOW} WHERE id = ?1 AND state = 'pending'"),
+        params![row.id, FAILED],
     )?;
-    if closed == 0 {
-        return Ok(Step::Pending);
-    }
-    Err(e)
+    Err(refused)
 }
 
 /// The error as one short line, for the run's `ref`.
@@ -643,6 +624,11 @@ fn command_outcome(run: &Row) -> &'static str {
 /// one), and closed once nothing under it is open.
 fn finish(db: &mut Connection, run: &Row, outcome: &str, reference: Option<&str>) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if outcome == FAILED {
+        // An agent can fail to start after its hand-off row was created.
+        tx.execute(&format!("UPDATE tasks SET state='done', outcome='failed', reported_at={NOW}, updated_at={NOW}
+            WHERE parent=?1 AND state='pending'"), [&run.uid])?;
+    }
     let agent: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE parent=?1)", [&run.uid], |r| r.get(0))?;
     // Dispatch does not establish an outcome. A failed command remains a
     // failure even while its follow-up work holds the schedule open.
@@ -876,11 +862,8 @@ fn add_step(db: &mut Connection, file: &Path, socket: &Path, s: &Schedule, run: 
         handoff: handoff.is_some(),
         expects: None,
     };
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (_, uid, _, _) = insert_in(&tx, file, n)?;
-    let step = one(&tx, &uid)?;
-    tx.commit()?;
-    Ok(step)
+    let (_, uid, _, _) = insert(db, file, n)?;
+    one(db, &uid)
 }
 
 async fn agent_step(socket: &Path, db: &mut Connection, file: &Path, s: &Schedule, run: &Row, note: &str) -> Result<Step> {
@@ -947,22 +930,17 @@ async fn agent_step(socket: &Path, db: &mut Connection, file: &Path, s: &Schedul
                 None => (crate::skipper::start_project(socket, &c, &project).await?, project.clone(), skipper::Scope::Project(project)),
             };
             let step = add_step(db, file, socket, s, run, &ps.session, prompt, Some(&key))?;
-            let prepare = async {
-                if let Some(n) = &stand_in {
-                    db.execute(&format!("UPDATE tasks SET ref = ?2, updated_at = {NOW} WHERE id = ?1"), params![step.id, n])?;
-                    eprintln!("skiff: {n}");
-                }
-                if !ps.created {
-                    return Ok(None);
-                }
+            // The hand-off row of the run says where the task went.
+            if let Some(n) = &stand_in {
+                db.execute(&format!("UPDATE tasks SET ref = ?2, updated_at = {NOW} WHERE id = ?1"), params![step.id, n])?;
+                eprintln!("skiff: {n}");
+            }
+            let mut text = None;
+            if ps.created {
                 let first = skipper::first_message(&cfg, &scope)?;
+                text = Some(format!("{first} Then take this hand-off. {}", message(&step)));
                 crate::skipper::ready(&c, &ps.session.id).await?;
-                Ok(Some(format!("{first} Then take this hand-off. {}", message(&step))))
-            }.await;
-            let text = match prepare {
-                Ok(text) => text,
-                Err(e) => return step_outcome(db, &step, Err(e)),
-            };
+            }
             deliver(socket, db, &step, text).await
         }
         (t, _) => bail!("the target {} is not known", t.unwrap_or("none")),
@@ -1058,36 +1036,6 @@ mod tests {
         finish(&mut db, &r, SUCCEEDED, Some("exit 0")).unwrap();
         assert!(!open(&db), "a done run is not");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_edited_step_survives_send_refusal_and_failure_cleanup() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("skiff-step-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir)?;
-        let file = dir.join("ledger.db");
-        let mut db = open_at(&file)?;
-        db.execute(&format!("INSERT INTO schedules (uid, name, cron, command, created_at) VALUES ('s1', 'nightly', '* * * * *', 'true', {NOW})"), [])?;
-        let s = find(&db, "s1")?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let uid = start_run(&tx, &file, &s)?;
-        tx.commit()?;
-        let run = one(&db, &uid)?;
-        let pane = serde_json::from_value(serde_json::json!({
-            "id":"p1", "label":"p1", "role":"agent", "cwd":"/", "command":"agent", "args":[],
-            "state":"idle", "cols":80, "rows":24, "unread":false, "started_at":1
-        }))?;
-        let step = add_step(&mut db, &file, &dir, &s, &run, &pane, "original".into(), None)?;
-        db.execute("UPDATE tasks SET task='edited' WHERE id=?1", [step.id])?;
-        for err in [check_send(&db, &step).unwrap_err(), anyhow::anyhow!("send failed")] {
-            let result = step_outcome(&db, &step, Err(err));
-            after_send(&mut db, &run, result)?;
-            assert_eq!(one(&db, &uid)?.state, "pending");
-            let current = one(&db, &step.uid)?;
-            assert_eq!((current.state.as_str(), current.task.as_str()), ("pending", "edited"));
-            assert!(current.reported_at.is_none());
-        }
-        std::fs::remove_dir_all(dir)?;
-        Ok(())
     }
 
     #[test]

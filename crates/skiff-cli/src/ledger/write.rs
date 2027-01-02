@@ -42,7 +42,6 @@ pub(super) struct New {
 /// [`work_folder`]). The result path is `result.md` in it (`plan.md` for a
 /// plan) unless the row names one. A parent is joined as [`join`] does.
 /// Returns the id, the uid, the result path and the plan's uid.
-#[cfg(test)]
 pub(super) fn insert(db: &mut Connection, file: &Path, n: New) -> Result<(i64, String, String, Option<String>)> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let out = insert_in(&tx, file, n)?;
@@ -551,7 +550,7 @@ pub(super) fn state_after(code: i32) -> Option<&'static str> {
 }
 
 // Compare nullable fields with IS. Use the same snapshot for delivery and repair.
-pub(super) const SAME_SEND: &str = "id = ?1 AND uid = ?2 AND state = ?3 AND pane_id IS ?4 AND pane_gen IS ?5 AND task = ?6";
+const SAME_SEND: &str = "id = ?1 AND uid = ?2 AND state = ?3 AND pane_id IS ?4 AND pane_gen IS ?5 AND task = ?6";
 
 fn changed(row: &Row) -> anyhow::Error {
     refused("changed", format!("task {} changed. Check the task and its pane", row.uid))
@@ -621,7 +620,6 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     let s = match &o.expect {
         // The session the caller saw, on this connection, which sends.
         Some((id, g)) => Some(live_session(&all, id, Some(*g))?),
-        None if row.is_handoff() => Some(live_session(&all, row.pane_id.as_deref().unwrap_or_default(), row.pane_gen)?),
         None => row.pane_id.as_deref().and_then(|p| resolve::session(&all, p).ok()),
     };
     let last_undelivered = delivery::of(db, &row.uid)?.last().is_some_and(|a| a.evidence.as_deref().is_some_and(delivery::undelivered));
@@ -643,12 +641,16 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
             bail!("the scheduled session restarted. Nothing was sent");
         }
     }
-    let attempt = {
+    // Only callers with an exact target bind delivery to the original row.
+    let guarded = o.expect.is_some();
+    let attempt = if guarded {
         let tx = db.unchecked_transaction()?;
         let attempt = delivery::start(&tx, &row.uid, "send", &s.id, gen(s), &text)?;
         check_send(&tx, row)?;
         tx.commit()?;
         attempt
+    } else {
+        delivery::start(db, &row.uid, "send", &s.id, gen(s), &text)?
     };
     // The text is read already: `-` here is the text itself, not stdin.
     let sent = sessions::send_to_outcome(&c, s, sessions::Send { text: std::slice::from_ref(&text), enter: o.enter, raw: false, shell: o.shell, stdin: false }).await;
@@ -665,9 +667,18 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     // Preserve delivery evidence even if another writer changed the task in flight.
     let tx = db.unchecked_transaction()?;
     delivery::end(&tx, attempt, e)?;
-    let result = match state_after(code) {
-        Some(st) => record_state(&tx, row, st, gen(s)),
-        None => check_send(&tx, row),
+    let result = match (guarded, state_after(code)) {
+        (true, Some(st)) => record_state(&tx, row, st, gen(s)),
+        (true, None) => check_send(&tx, row),
+        (false, Some(st)) => {
+            // Plain sends and scheduled steps only require the state they read.
+            tx.execute(
+                &format!("UPDATE tasks SET state = ?2, pane_gen = ?3, updated_at = {NOW} WHERE id = ?1 AND state = ?4"),
+                params![row.id, st, gen(s), row.state],
+            )?;
+            Ok(())
+        }
+        (false, None) => Ok(()),
     };
     tx.commit()?;
     if let Err(err) = result {
