@@ -8,6 +8,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(target_os = "macos", test))]
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+
+#[cfg(target_os = "macos")]
+const COMMANDS: [&str; 2] = ["/usr/local/bin/skiff", "/opt/homebrew/bin/skiff"];
+
 fn executable(path: &Path) -> bool {
     path.symlink_metadata()
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -54,27 +60,39 @@ pub(super) fn on_path(dest: &Path) -> bool {
 pub struct Replacement {
     pub(super) path: PathBuf,
     target: PathBuf,
+    identity: (u64, u64),
     pub(super) broken: bool,
 }
 
 #[cfg(any(target_os = "macos", test))]
 fn replaceable(path: &Path) -> Option<Replacement> {
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_symlink() {
+        return None;
+    }
     let target = path.read_link().ok()?;
-    let broken = match path.canonicalize() {
-        Ok(real) if real.ends_with("Skiff.app/Contents/MacOS/skiff") => false,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => true,
-        _ => return None,
-    };
+    let broken = link_state(path, &target)?;
     Some(Replacement {
         path: path.into(),
         target,
+        identity: (metadata.dev(), metadata.ino()),
         broken,
     })
 }
 
+// Relative targets still refer to the original bin directory after staging.
+#[cfg(any(target_os = "macos", test))]
+fn link_state(path: &Path, target: &Path) -> Option<bool> {
+    match path.parent()?.join(target).canonicalize() {
+        Ok(real) if real.ends_with("Skiff.app/Contents/MacOS/skiff") => Some(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(true),
+        _ => None,
+    }
+}
+
 pub(super) fn replacements() -> Vec<Replacement> {
     #[cfg(target_os = "macos")]
-    return ["/usr/local/bin/skiff", "/opt/homebrew/bin/skiff"]
+    return COMMANDS
         .into_iter()
         .filter_map(|path| replaceable(Path::new(path)))
         .collect();
@@ -237,52 +255,188 @@ fn install_mac(target: &Path, bin: &Path, user: &Path) -> Result<PathBuf> {
     Ok(dest)
 }
 
-// Check again after confirmation and inside the privileged command. Never
-// force ln: if a new entry appears, leave it alone.
+// Pin both directories. Only remove the verified link inside the private
+// directory. Never recursively clean up a directory that may hold user data.
+#[cfg(any(target_os = "macos", test))]
+struct Staged {
+    bin: fs::File,
+    private: fs::File,
+    directory: PathBuf,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Staged {
+    fn take(dest: &Path) -> io::Result<Self> {
+        use rustix::fs::{Mode, OFlags, RenameFlags, openat, renameat_with};
+
+        let parent = dest.parent().expect("command directory");
+        let bin = fs::File::open(parent)?;
+        let directory = tempfile::Builder::new()
+            .prefix(".skiff-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(parent)?
+            .keep();
+        let private = fs::File::from(openat(
+            &bin,
+            directory.file_name().unwrap(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        let staged = Self {
+            bin,
+            private,
+            directory,
+        };
+        let meta = staged.private.metadata()?;
+        // SAFETY: geteuid takes no arguments and cannot fail.
+        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        // NOREPLACE maps to RENAME_EXCL on macOS. No fallible step follows
+        // the move until finish can either restore or report the backup.
+        renameat_with(
+            &staged.bin,
+            "skiff",
+            &staged.private,
+            "skiff",
+            RenameFlags::NOREPLACE,
+        )?;
+        Ok(staged)
+    }
+
+    fn finish(self, target: &Path, link: &Replacement) -> Result<()> {
+        use rustix::fs::{
+            AtFlags, RenameFlags, readlinkat, renameat_with, statat, symlinkat, unlinkat,
+        };
+        let install = || -> Result<()> {
+            let meta = statat(&self.private, "skiff", AtFlags::SYMLINK_NOFOLLOW)?;
+            let moved = readlinkat(&self.private, "skiff", Vec::new())?;
+            ensure!(
+                (meta.st_dev as u64, meta.st_ino as u64) == link.identity
+                    && moved.as_bytes() == link.target.as_os_str().as_bytes()
+                    && link_state(&link.path, &link.target) == Some(link.broken),
+                "{}",
+                link.path.display()
+            );
+            // symlinkat fails if another installer claimed the name.
+            symlinkat(target, &self.bin, "skiff")?;
+            Ok(())
+        };
+        let backup = self.directory.join("skiff");
+        let retained = || {
+            crate::i18n::fill(
+                crate::i18n::tr("installCli.backup"),
+                &[("path", &backup.to_string_lossy())],
+            )
+        };
+        if let Err(error) = install() {
+            renameat_with(
+                &self.private,
+                "skiff",
+                &self.bin,
+                "skiff",
+                RenameFlags::NOREPLACE,
+            )
+            .with_context(retained)?;
+            return Err(error);
+        }
+        unlinkat(&self.private, "skiff", AtFlags::empty()).with_context(retained)?;
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for Staged {
+    fn drop(&mut self) {
+        // rmdir fails safely if the backup is still present.
+        let _ = rustix::fs::unlinkat(
+            &self.bin,
+            self.directory.file_name().unwrap(),
+            rustix::fs::AtFlags::REMOVEDIR,
+        );
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn replace_mac(target: &Path, link: &Replacement) -> Result<()> {
-    let dest = &link.path;
-    let expected = &link.target;
     ensure!(
-        replaceable(dest).as_ref() == Some(link),
+        replaceable(&link.path).as_ref() == Some(link),
         "{}",
-        dest.display()
+        link.path.display()
     );
-    let script = r#"on run argv
-        set src to quoted form of (item 1 of argv)
-        set dst to quoted form of (item 2 of argv)
-        set previousLink to quoted form of (item 3 of argv)
-        set checkLink to "d=" & dst & " && test -L \"$d\" && test \"$(/usr/bin/readlink \"$d\")\" = " & previousLink
-        if item 4 of argv is "broken" then set checkLink to checkLink & " && test ! -e \"$d\""
-        set restoreLink to "/bin/ln -s " & previousLink & " \"$d\"; exit 1"
-        do shell script (checkLink & " && /bin/rm \"$d\" && (/bin/ln -s " & src & " \"$d\" || { " & restoreLink & "; })") with administrator privileges
-    end run"#;
-    match fs::remove_file(dest) {
-        Ok(()) => {
-            if let Err(error) = symlink(target, dest) {
-                let _ = symlink(expected, dest);
-                return Err(error.into());
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            let output = std::process::Command::new("/usr/bin/osascript")
-                .arg("-e")
-                .arg(script)
-                .arg(target)
-                .arg(dest)
-                .arg(expected)
-                .arg(if link.broken { "broken" } else { "classic" })
-                .output()?;
-            ensure!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        Err(e) => return Err(e.into()),
+    match Staged::take(&link.path) {
+        Ok(entry) => entry.finish(target, link),
+        // Elevate only if staging failed before anything moved.
+        #[cfg(target_os = "macos")]
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => elevate(link),
+        Err(e) => Err(e.into()),
     }
-    ensure!(dest.read_link()? == target, "{}", dest.display());
+}
+
+#[cfg(target_os = "macos")]
+const HELPER: &str = "--replace-bundled-cli-link";
+
+// Encode the raw link bytes so AppleScript cannot normalize or interpret them.
+#[cfg(target_os = "macos")]
+fn snapshot(link: &Replacement) -> Result<String> {
+    Ok(serde_json::to_string(&(
+        link.identity,
+        link.broken,
+        link.target.as_os_str().as_bytes(),
+    ))?)
+}
+
+#[cfg(target_os = "macos")]
+fn elevate(link: &Replacement) -> Result<()> {
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(
+            r#"on run argv
+            set cmd to ""
+            repeat with valueArg in argv
+                set cmd to cmd & " " & quoted form of (contents of valueArg)
+            end repeat
+            do shell script cmd with administrator privileges
+        end run"#,
+        )
+        .arg(env::current_exe()?)
+        .arg(HELPER)
+        .arg(&link.path)
+        .arg(snapshot(link)?)
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
     Ok(())
+}
+
+// Dispatch before launch::prepare so the privileged process starts no UI,
+// daemon or Host. Derive the source from this bundle and allow only known bins.
+#[cfg(target_os = "macos")]
+pub(crate) fn run_cli_helper() -> Option<Result<()>> {
+    let mut args = env::args_os().skip(1);
+    if args.next()? != HELPER {
+        return None;
+    }
+    Some((|| {
+        // SAFETY: geteuid takes no arguments and cannot fail.
+        ensure!(
+            unsafe { libc::geteuid() } == 0,
+            "administrator privileges required"
+        );
+        let path = PathBuf::from(args.next().context("missing command")?);
+        let expected = args.next().context("missing link")?;
+        ensure!(
+            args.next().is_none() && COMMANDS.iter().any(|p| path.as_os_str() == *p),
+            "invalid command"
+        );
+        let target = source(Mode::Installed).context("missing bundled command")?;
+        let link = replaceable(&path).with_context(|| path.display().to_string())?;
+        ensure!(expected == snapshot(&link)?.as_str(), "{}", path.display());
+        Staged::take(&path)?.finish(&target, &link)
+    })())
 }
 
 #[cfg(test)]
@@ -320,4 +474,47 @@ fn only_classic_and_dangling_links_are_replaceable() {
     fs::File::create(&dest).unwrap();
     assert!(replace_mac(&gpui, &confirmed).is_err());
     assert!(dest.symlink_metadata().unwrap().is_file());
+}
+
+#[cfg(test)]
+#[test]
+fn raced_file_is_restored_or_retained_without_clobbering_a_new_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("skiff");
+    let target = tmp.path().join("gpui");
+    for occupied in [false, true] {
+        symlink("missing", &dest).unwrap();
+        let confirmed = replaceable(&dest).unwrap();
+        // A regular file arrives after the last check but before the move.
+        fs::remove_file(&dest).unwrap();
+        let original = fs::File::create(&dest).unwrap();
+        let staged = Staged::take(&dest).unwrap();
+        let backup = staged.directory.join("skiff");
+        let newer = occupied.then(|| fs::File::create(&dest).unwrap());
+        let error = staged.finish(&target, &confirmed).unwrap_err();
+        let saved = if let Some(newer) = newer {
+            assert_eq!(
+                dest.symlink_metadata().unwrap().ino(),
+                newer.metadata().unwrap().ino()
+            );
+            assert!(format!("{error:#}").contains(backup.to_str().unwrap()));
+            backup
+        } else {
+            assert_eq!(
+                backup
+                    .parent()
+                    .unwrap()
+                    .symlink_metadata()
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::NotFound
+            );
+            dest.clone()
+        };
+        assert_eq!(
+            saved.symlink_metadata().unwrap().ino(),
+            original.metadata().unwrap().ino()
+        );
+        fs::remove_file(&dest).unwrap();
+    }
 }

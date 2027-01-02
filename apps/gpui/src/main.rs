@@ -1618,6 +1618,10 @@ const FONTS: &[&[u8]] = &[
 ];
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    if let Some(result) = menubar::run_cli_helper() {
+        return result;
+    }
     let launch = match launch::prepare() {
         Ok(l) => l,
         Err(e) => {

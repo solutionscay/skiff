@@ -215,6 +215,7 @@ export const zh = {
   "installCli.body": "将 skiff 命令放入 PATH，使 shell 和代理可以操作 Skiff。macOS 可能会要求输入密码。",
   "installCli.classic": "将 {path} 处的 Skiff Classic 链接替换为指向 Skiff GPUI 命令的链接。",
   "installCli.broken": "将 {path} 处的失效链接替换为指向 Skiff GPUI 命令的链接。",
+  "installCli.backup": "Skiff 已将原始条目保留在 {path}。",
   "installCli.action": "安装",
   "installCli.done": "skiff 命令位于 {path}。打开新的 shell 即可使用。",
 
