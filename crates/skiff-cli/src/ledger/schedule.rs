@@ -1038,6 +1038,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn last_run_queues_one_series_report_with_either_report_setting() -> Result<()> {
+        use super::super::outbox;
+
+        for report in [false, true] {
+            let dir = std::env::temp_dir().join(format!("skiff-series-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir)?;
+            let file = dir.join("ledger.db");
+            let mut db = open_at(&file)?;
+            db.execute(&format!("INSERT INTO schedules (uid,name,cron,command,max_runs,report,created_at)
+                VALUES ('s1','build','@monthly','true',2,?1,{NOW})"), [report])?;
+            let start = |db: &mut Connection, at: &str| -> Result<Row> {
+                let tx = db.transaction()?;
+                let uid = start_run(&tx, &file, &find(&tx, "s1")?)?;
+                tx.execute("UPDATE tasks SET sent_at=?2 WHERE uid=?1", params![uid, at])?;
+                tx.commit()?;
+                one(db, &uid)
+            };
+            let first = start(&mut db, "2026-01-01T00:00:00Z")?;
+            db.execute(&format!("UPDATE schedules SET paused_at={NOW}"), [])?;
+            finish(&mut db, &first, SUCCEEDED, None)?;
+            assert!(outbox::waiting(&db, GRAND)?.is_empty());
+            db.execute("UPDATE schedules SET paused_at=NULL", [])?;
+            let last = start(&mut db, "2026-02-01T00:00:00Z")?;
+            assert!(outbox::waiting(&db, GRAND)?.is_empty());
+            let s = find(&db, "s1")?;
+            finish(&mut db, &last, if report { FAILED } else { SUCCEEDED }, None)?;
+            assert!(!complete(&db, &s, &last, None)?, "stale settlement");
+            let notes = outbox::waiting(&db, GRAND)?;
+            assert_eq!(notes.len(), 1);
+            let note = &notes[0];
+            assert!(note.key.is_none(), "one-shot watcher note");
+            let counts = if report { "1 succeeded, 1 failed" } else { "2 succeeded, 0 failed" };
+            for part in ["build", "2 of 2", counts, &first.sent_at, &last.sent_at, "skiff schedule show build --json"] {
+                assert!(note.text.contains(part), "{}", note.text);
+            }
+            drop(db);
+            std::fs::remove_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
     /// A schedule that does not report to Admiral: the agent step of a run
     /// that succeeds closes done and reported, so no one hears of it. The
     /// step of a run that failed stays not reported, for Admiral.

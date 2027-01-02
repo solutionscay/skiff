@@ -40,12 +40,12 @@ pub(crate) fn next_key(s: &Summary) -> (u8, String) {
 /// The next run's two lines: "in 3 min", or the time with its day under it.
 fn next_words(s: &Summary, c24: bool) -> (String, String) {
     let sc = &s.schedule;
-    if sc.paused_at.is_some() {
-        return (tr("schedules.statePaused").to_owned(), String::new());
-    }
     match sc.stop_reason.as_deref() {
         Some("goal" | "limit") => return (tr("gpui.completed").to_owned(), String::new()),
         Some(_) => return (tr("gpui.stopped").to_owned(), String::new()),
+        None if sc.paused_at.is_some() => {
+            return (tr("schedules.statePaused").to_owned(), String::new());
+        }
         None => {}
     }
     if sc.continuous {

@@ -2,7 +2,7 @@
 //! only after commit. The active run owns the schedule through verification.
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, Transaction};
-use skiff_client::ledger::{Row, FAILED, GRAND, SUCCEEDED};
+use skiff_client::ledger::{add_note, Row, FAILED, GRAND, INTERRUPTED_OUTCOME, SUCCEEDED, UNOBSERVED};
 use skiff_client::schedule::{self as sched, cron, Schedule};
 use skiff_client::skipper;
 use skiff_core::session::{SessionInfo, SessionState};
@@ -43,16 +43,47 @@ pub(super) fn complete(db: &Connection, s: &Schedule, run: &Row, check: Option<&
     {
         return Ok(false);
     }
-    let failures: i64 = db.query_row("SELECT failures FROM schedules WHERE id=?1", [s.id], |r| r.get(0))?;
+    // A manual pause can arrive while the goal check runs.
+    let (failures, paused): (i64, bool) = db.query_row(
+        "SELECT failures, paused_at IS NOT NULL FROM schedules WHERE id=?1",
+        [s.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let reached = s.max_runs.filter(|&limit| s.run_count >= limit);
     let reason = match check {
         Some("exit 0") => "goal",
         Some(v) if !v.starts_with("exit ") || matches!(v, "exit 126" | "exit 127") => "error",
-        _ if s.max_runs.is_some_and(|n| s.run_count >= n) => "limit",
+        _ if reached.is_some() => "limit",
         _ if s.bounded() && failures >= 3 => "failures",
         _ => return Ok(true),
     };
     stop(db, s, reason)?;
+    // Only the transaction that cleared active_run can queue this one-shot
+    // watcher note. Pausing or editing the limit never queues a report.
+    if let Some(limit) = reached.filter(|_| !paused) {
+        completion_note(db, s, limit)?;
+    }
     Ok(false)
+}
+
+/// Count run rows only. An agent step belongs to its run, and the schedule
+/// page keeps only the most recent runs.
+fn completion_note(db: &Connection, s: &Schedule, limit: i64) -> Result<()> {
+    let (total, failed, first, last): (i64, i64, String, String) = db.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE outcome IN (?2, ?3, ?4)), min(sent_at), max(sent_at)
+         FROM tasks WHERE schedule = ?1",
+        params![s.uid, FAILED, INTERRUPTED_OUTCOME, UNOBSERVED],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let mut text = format!("Schedule {} completed. {} of {limit} runs done. ", s.name, s.run_count);
+    if total < s.run_count {
+        text.push_str(&format!("Counts and times cover the {total} runs still in the ledger. "));
+    }
+    text.push_str(&format!(
+        "{} succeeded, {failed} failed. First run {first}, last run {last}. Each run has a folder under results/ beside the ledger. See skiff schedule show {} --json for recent result paths.",
+        total - failed, s.name
+    ));
+    add_note(db, &text)
 }
 
 /// The run `run` succeeded, and its schedule does not report to Admiral: its

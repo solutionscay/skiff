@@ -140,6 +140,7 @@ interface State {
 }
 
 function stateOf(s: Schedule): State {
+  if (s.stop_reason === "limit" || s.stop_reason === "goal") return { key: "ok", word: t("schedules.stateCompleted"), next: "" };
   if (s.paused_at) return { key: "paused", word: t("schedules.statePaused"), next: "" };
   if (s.last === "running") return { key: "run", word: t("schedules.stateRunning"), next: "" };
   const at = nextText(s);
