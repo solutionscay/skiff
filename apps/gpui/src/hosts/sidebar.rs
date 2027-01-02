@@ -73,9 +73,13 @@ impl Workspace {
                         }
                         // The tree keeps its visible rows in order through a disconnect.
                         if !view.hosts.down || !view.skippers_view {
-                            view.hosts
-                                .navigation
-                                .extend(view.rows.borrow().iter().cloned().map(|key| (route, key)));
+                            // A second row of one pane gets no stop of its own.
+                            let mut seen = std::collections::HashSet::new();
+                            view.hosts.navigation.extend(
+                                view.rows.borrow().iter()
+                                    .filter(|key| seen.insert(key.as_str()))
+                                    .map(|key| (route, key.clone())),
+                            );
                         }
                         tree.when(view.hosts.down, |d| d.opacity(0.45))
                             .capture_any_mouse_down(cx.listener(move |view, _, _, cx| {
