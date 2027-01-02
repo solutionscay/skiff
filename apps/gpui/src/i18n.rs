@@ -432,14 +432,29 @@ fn gpui_message(key: &str) -> Option<&'static str> {
             "在 Ledger 中显示计划",
         ),
         "gpui.keyRegionLeft" => local(
-            "One region to the left: Ledger, panes, list. In the list, to the project row or the Skipper group. In Settings, to the section tabs. In mission control, the nearest card to the left",
-            "Una región a la izquierda: Ledger, paneles, lista. En la lista, a la fila del proyecto o al grupo de Skippers. En Ajustes, a las pestañas de sección. En el control de misión, la tarjeta más cercana a la izquierda",
-            "向左移动一个区域：Ledger、窗格、列表。在列表中，移到项目行或 Skipper 组。在设置中，移到分区标签。在任务控制中，移到左侧最近的卡片",
+            "The pane to the left, else one region to the left: Ledger, panes, list. In the list, to the project row or the Skipper group. In Settings, to the section tabs. In mission control, the nearest card to the left",
+            "El panel de la izquierda; si no hay, una región a la izquierda: Ledger, paneles, lista. En la lista, a la fila del proyecto o al grupo de Skippers. En Ajustes, a las pestañas de sección. En el control de misión, la tarjeta más cercana a la izquierda",
+            "左侧的窗格；没有时向左移动一个区域：Ledger、窗格、列表。在列表中，移到项目行或 Skipper 组。在设置中，移到分区标签。在任务控制中，移到左侧最近的卡片",
         ),
         "gpui.keyRegionRight" => local(
-            "One region to the right: list, panes, Ledger. The Ledger takes the keys at its current row. In Settings, into the section. In mission control, the nearest card to the right",
-            "Una región a la derecha: lista, paneles, Ledger. El Ledger toma las teclas en su fila actual. En Ajustes, dentro de la sección. En el control de misión, la tarjeta más cercana a la derecha",
-            "向右移动一个区域：列表、窗格、Ledger。Ledger 在当前行接收按键。在设置中，进入分区。在任务控制中，移到右侧最近的卡片",
+            "The pane to the right, else one region to the right: list, panes, Ledger. The Ledger takes the keys at its current row. In Settings, into the section. In mission control, the nearest card to the right",
+            "El panel de la derecha; si no hay, una región a la derecha: lista, paneles, Ledger. El Ledger toma las teclas en su fila actual. En Ajustes, dentro de la sección. En el control de misión, la tarjeta más cercana a la derecha",
+            "右侧的窗格；没有时向右移动一个区域：列表、窗格、Ledger。Ledger 在当前行接收按键。在设置中，进入分区。在任务控制中，移到右侧最近的卡片",
+        ),
+        "gpui.keySessionNext" => local(
+            "Next row in the list: worktree, group, session, Changes or Files. A change or file shows its preview, which takes the keys. Changes, Files and folders keep the keys: Space opens or closes them. In Settings, the next section. In mission control, the nearest card below. In the Ledger, the next view",
+            "Fila siguiente de la lista: worktree, grupo, sesión, Cambios o Archivos. Un cambio o un archivo muestra su vista previa, que toma las teclas. Cambios, Archivos y las carpetas conservan las teclas: Espacio los abre o los cierra. En Ajustes, la sección siguiente. En el control de misión, la tarjeta más cercana hacia abajo. En el Ledger, la vista siguiente",
+            "列表中的下一行：worktree、组、会话、更改或文件。更改或文件会显示预览，预览接管按键。更改、文件和文件夹保留按键：空格键打开或关闭它们。在设置中，下一个分区。在任务控制中，下方最近的卡片。在 Ledger 中，下一个视图",
+        ),
+        "gpui.keySessionPrev" => local(
+            "Previous row in the list. In Settings, the previous section. In mission control, the nearest card above. In the Ledger, the previous view",
+            "Fila anterior de la lista. En Ajustes, la sección anterior. En el control de misión, la tarjeta más cercana hacia arriba. En el Ledger, la vista anterior",
+            "列表中的上一行。在设置中，上一个分区。在任务控制中，上方最近的卡片。在 Ledger 中，上一个视图",
+        ),
+        "gpui.ledgerViewStep" => local(
+            "The previous or next view: Tasks, Schedules, Changes, Files",
+            "La vista anterior o siguiente: Tareas, Programaciones, Cambios, Archivos",
+            "上一个或下一个视图：任务、计划、更改、文件",
         ),
         "gpui.keyRegionNext" => local(
             "Next region: list, panes, Ledger",

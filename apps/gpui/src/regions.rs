@@ -1,9 +1,11 @@
 //! The three regions of the window, left to right: the list (the tree or the
 //! Skippers list), the main area (the panes, or the peek over them) and the
-//! Ledger panel. Ctrl+Shift+Left and Right move one region and stop at each
+//! Ledger panel. Ctrl+Shift+Left and Right move to the pane on that side,
+//! and from the last pane on that side move one region. They stop at each
 //! edge. F6 and Shift+F6 cycle. A region that is not on screen is skipped.
 use crate::side::groups::ROW as SKIPPER_GROUP;
 use crate::{Keys, Workspace};
+use gpui::Window;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Region {
@@ -37,6 +39,28 @@ pub(crate) fn next_region(
         .find(|r| present(*r))
 }
 
+/// Where Ctrl+Shift+Left or Right goes from the main area.
+#[derive(PartialEq, Debug)]
+pub(crate) enum Step<T> {
+    /// The pane on that side of the focused pane.
+    Pane(T),
+    Region(Region),
+}
+
+/// The arrows: the pane `beside` the focused one first, else the next
+/// present region, stopping at the edge.
+pub(crate) fn arrow_step<T>(
+    from: Region,
+    right: bool,
+    beside: Option<T>,
+    present: impl Fn(Region) -> bool,
+) -> Option<Step<T>> {
+    match beside.filter(|_| from == Region::Main) {
+        Some(pane) => Some(Step::Pane(pane)),
+        None => next_region(from, right, false, present).map(Step::Region),
+    }
+}
+
 impl Workspace {
     pub(crate) fn region_now(&self) -> Region {
         match self.keys {
@@ -59,18 +83,25 @@ impl Workspace {
         }
     }
 
-    /// Ctrl+Shift+Left and Right: one region. In the list, Left first goes
-    /// up to the project row or the Skipper group head.
-    pub(crate) fn region_move(&mut self, right: bool) {
+    /// Ctrl+Shift+Left and Right: the pane on that side of the focused pane,
+    /// else one region. In the list, Left first goes up to the project row
+    /// or the Skipper group head.
+    pub(crate) fn region_move(&mut self, right: bool, window: &Window) {
         if self.hosts.down {
             return;
         }
         let from = self.region_now();
+        let side = if right { "right" } else { "left" };
+        let beside = (from == Region::Main && !self.peek_on())
+            .then(|| self.pane_beside(side, window))
+            .flatten();
         if from == Region::List && !right {
             return self.list_up();
         }
-        if let Some(to) = next_region(from, right, false, |r| self.region_present(r)) {
-            self.region_enter(to, from, !right);
+        match arrow_step(from, right, beside, |r| self.region_present(r)) {
+            Some(Step::Pane(id)) => self.focus_pane_key(&id),
+            Some(Step::Region(to)) => self.region_enter(to, from, !right),
+            None => {}
         }
     }
 
@@ -189,17 +220,33 @@ mod tests {
     #[test]
     fn arrows_stop_at_each_edge_and_skip_absent_regions() {
         let all = |_| true;
-        assert_eq!(next_region(Region::List, true, false, all), Some(Region::Main));
-        assert_eq!(next_region(Region::Main, true, false, all), Some(Region::Sidebar));
-        assert_eq!(next_region(Region::Sidebar, true, false, all), None);
-        assert_eq!(next_region(Region::List, false, false, all), None);
+        let none = None::<&str>;
+        let region = |r| Some(Step::Region(r));
+        assert_eq!(arrow_step(Region::List, true, none, all), region(Region::Main));
+        assert_eq!(arrow_step(Region::Main, true, none, all), region(Region::Sidebar));
+        assert_eq!(arrow_step(Region::Sidebar, true, none, all), None);
+        assert_eq!(arrow_step(Region::List, false, none, all), None);
         let no_main = |r| r != Region::Main;
-        assert_eq!(next_region(Region::List, true, false, no_main), Some(Region::Sidebar));
-        assert_eq!(next_region(Region::Sidebar, false, false, no_main), Some(Region::List));
+        assert_eq!(arrow_step(Region::List, true, none, no_main), region(Region::Sidebar));
+        assert_eq!(arrow_step(Region::Sidebar, false, none, no_main), region(Region::List));
         // F6 goes round.
         assert_eq!(next_region(Region::Sidebar, true, true, all), Some(Region::List));
         assert_eq!(next_region(Region::List, false, true, all), Some(Region::Sidebar));
         let only_main = |r| r == Region::Main;
         assert_eq!(next_region(Region::Main, true, true, only_main), None);
+    }
+
+    #[test]
+    fn right_goes_to_the_pane_on_the_right_before_the_sidebar() {
+        let all = |_| true;
+        // A Skipper with its child split to the right: the child first.
+        assert_eq!(arrow_step(Region::Main, true, Some("child"), all), Some(Step::Pane("child")));
+        // From the rightmost pane: the sidebar.
+        assert_eq!(arrow_step(Region::Main, true, None::<&str>, all), Some(Step::Region(Region::Sidebar)));
+        // Left mirrors it: the pane to the left, then the list.
+        assert_eq!(arrow_step(Region::Main, false, Some("skipper"), all), Some(Step::Pane("skipper")));
+        assert_eq!(arrow_step(Region::Main, false, None::<&str>, all), Some(Step::Region(Region::List)));
+        // Only the main area has panes.
+        assert_eq!(arrow_step(Region::Sidebar, false, Some("pane"), all), Some(Step::Region(Region::Main)));
     }
 }
