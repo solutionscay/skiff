@@ -117,6 +117,15 @@ pub(crate) fn refusal_reason(e: &anyhow::Error) -> Option<&'static str> {
     e.chain().find_map(|c| c.downcast_ref::<write::Refusal>()).map(|r| r.reason)
 }
 
+/// A conflict can leave the ledger state different from the delivery outcome.
+pub(crate) fn conflict_delivery(reason: Option<&str>) -> Option<&'static str> {
+    match reason {
+        Some("changed_after_delivery") => Some("sent"),
+        Some("changed_after_input") => Some("blocked"),
+        _ => None,
+    }
+}
+
 /// Runs one `skiff ledger` command. After a command that writes, work that no
 /// row holds open closes by itself (see [`auto_close`]).
 /// `new --task --json` keeps stdout to its one JSON document: the lines
@@ -173,7 +182,7 @@ pub(crate) fn json_end(inserted: Option<&Inserted>, result: Result<i32>) -> i32 
         Some(i) => (Some(i.uid.as_str()), i.pane.as_deref(), i.generation),
         None => (None, None, None),
     };
-    println!("{}", serde_json::json!({ "uid": uid, "pane": pane, "generation": generation, "code": code, "error": error, "reason": reason }));
+    println!("{}", serde_json::json!({ "uid": uid, "pane": pane, "generation": generation, "code": code, "error": error, "reason": reason, "delivery": conflict_delivery(reason) }));
     code
 }
 

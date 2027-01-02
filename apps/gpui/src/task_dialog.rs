@@ -84,10 +84,11 @@ pub enum Mode {
 
 pub struct Dialog {
     pub mode: Mode,
-    /// The last send's error. It shows until the next edit; it never turns
-    /// Send off. What turns Send off is read from the live state each frame.
+    /// The last send's error.
     error: Option<String>,
     busy: bool,
+    /// Input reached the pane but the row changed. Only closing clears this draft.
+    locked: bool,
     /// A picker's list closed: its trigger takes the keys back.
     pub refocus: Option<&'static str>,
     /// A task row the last send made, not delivered: Send sends it again.
@@ -296,7 +297,7 @@ impl Workspace {
             self.input_set(key, "", false);
         }
         self.input_set(K_TEXT, "", true);
-        self.task_dialog = Some(Dialog { mode, error: None, busy: false, refocus: None, pending: None, op: None, uncertain: false, lost_new: None });
+        self.task_dialog = Some(Dialog { mode, error: None, busy: false, locked: false, refocus: None, pending: None, op: None, uncertain: false, lost_new: None });
         // The task types come with the schedules' read.
         self.load_schedules(cx);
         self.input_focus = Some(K_TEXT.to_owned());
@@ -421,7 +422,7 @@ impl Workspace {
     /// target refuses now. The last send's error does not count.
     pub(crate) fn task_unavailable(&self) -> bool {
         let Some(d) = &self.task_dialog else { return false };
-        if d.busy || self.task_fault().is_some() {
+        if d.busy || d.locked || self.task_fault().is_some() {
             return true;
         }
         match &d.mode {
@@ -433,13 +434,13 @@ impl Workspace {
     /// The task field takes no edit while a send runs, or while a task row
     /// of the draft waits to be sent again.
     pub(crate) fn task_field_locked(&self, key: &str) -> bool {
-        key == K_TEXT && self.task_dialog.as_ref().is_some_and(|d| d.busy || d.pending.is_some())
+        key == K_TEXT && self.task_dialog.as_ref().is_some_and(|d| d.busy || d.locked || d.pending.is_some())
     }
 
     /// The draft changed: a new send, with no last error and no operation.
     pub(crate) fn task_edited(&mut self) {
         if let Some(d) = &mut self.task_dialog
-            && !d.busy
+            && !d.busy && !d.locked
         {
             d.error = None;
             d.op = None;
@@ -582,6 +583,7 @@ impl Workspace {
     /// A pick in a picker of the dialog.
     pub(crate) fn task_pick(&mut self, field: &str, value: &str) {
         let Some(d) = &mut self.task_dialog else { return };
+        if d.locked { return }
         match (&mut d.mode, field) {
             (Mode::Send { to }, K_TO) => *to = Target::of(value),
             (Mode::New { project, worktree, .. }, K_PROJECT) => {
@@ -644,6 +646,7 @@ impl Workspace {
     /// selection that changed since then replaces nothing; the dialog draws
     /// again and asks for a new click.
     fn task_replace(&mut self, shown: Shown, cx: &mut Context<Self>) {
+        if self.task_dialog.as_ref().is_some_and(|d| d.locked) { return }
         if !same_selection(&shown, self.replace_shown().as_ref()) {
             if let Some(d) = &mut self.task_dialog {
                 d.error = Some(tr("gpui.taskReplaceChanged").to_owned());
@@ -666,7 +669,7 @@ impl Workspace {
     /// CLI refuses under the pane lock when the pane holds any other set.
     fn task_run(&mut self, confirmed: Option<Vec<String>>, cx: &mut Context<Self>) {
         let Some(d) = &self.task_dialog else { return };
-        if d.busy || self.task_host_fault().is_some() {
+        if d.busy || d.locked || self.task_host_fault().is_some() {
             return;
         }
         let replace = confirmed.is_some();
@@ -808,6 +811,11 @@ impl Workspace {
         if let Some(id) = started {
             d.mode = Mode::Send { to: Some(Target::Session(id)) };
         }
+        if matches!(report.delivery, TaskDelivery::Sent | TaskDelivery::Blocked) {
+            d.locked = true;
+            d.error = report.error;
+            return;
+        }
         if report.changed {
             // The waiting row or its session changed: nothing went, and Send asks again.
             d.pending = None;
@@ -901,7 +909,7 @@ impl Workspace {
             lit: false,
             width,
             front: true,
-            disabled: self.task_dialog.as_ref().is_some_and(|d| d.busy),
+            disabled: self.task_dialog.as_ref().is_some_and(|d| d.busy || d.locked),
         };
         div()
             .h(px(32.))
@@ -966,7 +974,7 @@ impl Workspace {
         let inner = width - 40.;
         let mut body = div().flex_none().flex().flex_col().gap(px(6.)).px(px(20.)).pt(px(16.)).pb(px(16.));
         // What turns Send off now, from the live state, then the last send's error.
-        let mut lines: Vec<String> = self.task_fault().map(|f| f.line).into_iter().collect();
+        let mut lines: Vec<String> = if d.locked { Vec::new() } else { self.task_fault().map(|f| f.line).into_iter().collect() };
         lines.extend(d.error.clone().filter(|e| !lines.contains(e)));
         let error = (!lines.is_empty()).then(|| {
             div()
@@ -1073,6 +1081,7 @@ impl Workspace {
     pub(crate) fn task_extra(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let d = self.task_dialog.as_ref()?;
         let t = self.tokens;
+        if d.locked { return None }
         let words = if matches!(d.mode, Mode::Send { .. }) { tr("gpui.taskKeySend") } else { tr("gpui.taskKeyStart") };
         let enter = if cfg!(target_os = "macos") { "⌘+Enter" } else { "Ctrl+Enter" };
         let hint = div()

@@ -182,7 +182,9 @@ fn start_report(code: i32, out: &str, err: &str) -> TaskReport {
     r.changed = doc["reason"] == "changed";
     r.pane = doc["task"]["pane"].as_str().map(str::to_owned);
     r.generation = doc["task"]["generation"].as_i64();
-    if r.changed {
+    let delivery = conflict_delivery(&doc);
+    if r.changed || delivery.is_some() {
+        r.delivery = delivery.unwrap_or(r.delivery);
         r.error = error.or(r.error);
         return r;
     }
@@ -197,6 +199,15 @@ fn start_report(code: i32, out: &str, err: &str) -> TaskReport {
         };
     }
     r
+}
+
+// The pane received input even though the ledger update failed.
+fn conflict_delivery(doc: &serde_json::Value) -> Option<TaskDelivery> {
+    match doc["delivery"].as_str() {
+        Some("sent") => Some(TaskDelivery::Sent),
+        Some("blocked") => Some(TaskDelivery::Blocked),
+        _ => None,
+    }
 }
 
 fn refused(line: &str) -> TaskReport {
@@ -214,6 +225,10 @@ fn send_report(code: i32, out: &str, err: &str) -> TaskReport {
     let mut r = report(code, err, added.uid);
     r.pane = added.pane;
     r.generation = added.generation;
+    if let Some(delivery) = added.delivery {
+        r.delivery = delivery;
+        r.error = added.error.or(r.error);
+    }
     r.changed = changed;
     r.held = held;
     r
@@ -249,6 +264,8 @@ struct Added {
     pane: Option<String>,
     generation: Option<i64>,
     reason: Option<String>,
+    delivery: Option<TaskDelivery>,
+    error: Option<String>,
 }
 
 fn added_of(out: &str) -> Added {
@@ -256,7 +273,7 @@ fn added_of(out: &str) -> Added {
         return Added { uid: plain_uid(out), ..Added::default() };
     };
     let text = |k: &str| doc[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
-    Added { uid: text("uid"), pane: text("pane"), generation: doc["generation"].as_i64(), reason: text("reason") }
+    Added { uid: text("uid"), pane: text("pane"), generation: doc["generation"].as_i64(), reason: text("reason"), delivery: conflict_delivery(&doc), error: text("error") }
 }
 
 /// The uid of plain `add` or `handoff` output: the line after `id N`. A
@@ -449,13 +466,24 @@ mod tests {
         assert_eq!((r.pane.as_deref(), r.generation), (Some("s2"), Some(7)));
     }
 
+    #[test]
+    fn a_conflict_after_delivery_keeps_the_delivery_and_the_error() {
+        let out = r#"{"uid":"aa000001","reason":"changed_after_delivery","delivery":"sent","error":"Row changed"}"#;
+        let new = r#"{"session":{"id":"s1"},"task":{"uid":"aa000001","state":"pending"},"reason":"changed_after_delivery","delivery":"sent","error":"Row changed"}"#;
+        for r in [send_report(1, out, ""), start_report(1, new, "")] {
+            assert_eq!(r.delivery, TaskDelivery::Sent);
+            assert_eq!(r.error.as_deref(), Some("Row changed"));
+            assert!(!r.changed);
+        }
+    }
+
     /// A stopped session whose name starts with "pane " or "generation "
     /// leaves the snapshot as the insert wrote it: only the last JSON line
     /// counts. An older CLI gives the uid and no snapshot.
     #[test]
     fn a_session_name_never_becomes_the_snapshot() {
         let out = "pane x (ab12): the turn stopped (end: closed). The session runs.\ngeneration y (cd34): the session closed.\n{\"uid\":\"ee000001\",\"pane\":\"p9\",\"generation\":11,\"code\":0,\"error\":null}\n";
-        assert_eq!(added_of(out), Added { uid: Some("ee000001".into()), pane: Some("p9".into()), generation: Some(11), reason: None });
+        assert_eq!(added_of(out), Added { uid: Some("ee000001".into()), pane: Some("p9".into()), generation: Some(11), ..Added::default() });
         let old = "id 4\nuid ee000001\nfolder /f\nresult /f/result.md\npane p9\ngeneration 11\n";
         assert_eq!(added_of(old), Added { uid: Some("ee000001".into()), ..Added::default() });
         let named = "uid x (ab12): the turn stopped (end: closed). The session runs.\nid 5\nuid ee000002\nfolder /f\n";

@@ -42,6 +42,7 @@ pub(super) struct New {
 /// [`work_folder`]). The result path is `result.md` in it (`plan.md` for a
 /// plan) unless the row names one. A parent is joined as [`join`] does.
 /// Returns the id, the uid, the result path and the plan's uid.
+#[cfg(test)]
 pub(super) fn insert(db: &mut Connection, file: &Path, n: New) -> Result<(i64, String, String, Option<String>)> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let out = insert_in(&tx, file, n)?;
@@ -380,9 +381,7 @@ pub struct SendOpts {
     pub expect: Option<(String, i64)>,
 }
 
-/// A refused check of the task or session the caller saw, with a reason
-/// for `--json`: `changed` (the task or its session is not as shown) or
-/// `held` (the pane holds other tasks). Nothing was stopped or sent.
+/// A failed check, including conflicts discovered after input reached the pane.
 #[derive(Debug)]
 pub(crate) struct Refusal {
     pub reason: &'static str,
@@ -552,7 +551,7 @@ pub(super) fn state_after(code: i32) -> Option<&'static str> {
 }
 
 // Compare nullable fields with IS. Use the same snapshot for delivery and repair.
-const SAME_SEND: &str = "id = ?1 AND uid = ?2 AND state = ?3 AND pane_id IS ?4 AND pane_gen IS ?5 AND task = ?6";
+pub(super) const SAME_SEND: &str = "id = ?1 AND uid = ?2 AND state = ?3 AND pane_id IS ?4 AND pane_gen IS ?5 AND task = ?6";
 
 fn changed(row: &Row) -> anyhow::Error {
     refused("changed", format!("task {} changed. Check the task and its pane", row.uid))
@@ -671,7 +670,17 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
         None => check_send(&tx, row),
     };
     tx.commit()?;
-    result?;
+    if let Err(err) = result {
+        if super::refusal_reason(&err) == Some("changed") {
+            if delivery::delivered(e.word()) {
+                return Err(refused("changed_after_delivery", format!("Task {} was delivered. The ledger row changed during delivery.", row.uid)));
+            }
+            if state_after(code) == Some("blocked") {
+                return Err(refused("changed_after_input", format!("Task {} changed during delivery. Check the pane for unconfirmed input.", row.uid)));
+            }
+        }
+        return Err(err);
+    }
     let (bytes, sha) = delivery::identity(&text);
     let held = match sent.exact {
         Some(true) => ", box: exact",

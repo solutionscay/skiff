@@ -301,7 +301,7 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         skiff_client::ledger::by_uid(&file, uid).ok().flatten().map(|r| r.state)
     });
     let reason = sent.as_ref().err().and_then(crate::ledger::refusal_reason);
-    let doc = serde_json::json!({ "reason": reason, "session": info, "task": task, "code": code, "error": error });
+    let doc = serde_json::json!({ "reason": reason, "delivery": crate::ledger::conflict_delivery(reason), "session": info, "task": task, "code": code, "error": error });
     print::json(&doc)?;
     Ok(code)
 }
