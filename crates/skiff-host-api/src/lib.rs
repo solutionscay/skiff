@@ -43,5 +43,5 @@ pub use error::Error;
 pub use hello::{Hello, Limits, API_MAJOR};
 pub use host::{Endpoint, Host, HostId, InstanceId};
 pub use message::{Envelope, Event, Message};
-pub use request::{Request, TaskTo};
+pub use request::{Request, TaskDelivery, TaskOp, TaskReport, TaskTo};
 pub use response::Response;

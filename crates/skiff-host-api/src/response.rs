@@ -78,6 +78,7 @@ pub enum Response {
     /// The Host's agents, and the `[agents]` revision they were read at.
     AgentConfig { agents: Vec<HostAgent>, revision: String },
     SessionInventory { sessions: Vec<InventorySession> },
+    TaskOp { op: crate::TaskOp },
     SessionScreen { lines: Vec<String> },
     ConnectionStatus { version: String, protocol: u32 },
     Hello { hello: Hello },

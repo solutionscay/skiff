@@ -161,7 +161,10 @@ impl Capability {
     /// starts it when it does not run; or to a new session of a task type
     /// in an open project's worktree, as its first message. The Host runs
     /// its own `skiff` CLI for each, so the ledger, the result folders and
-    /// the watch notices are the CLI's. Grants no other ledger write.
+    /// the watch notices are the CLI's. Each send is an operation by the
+    /// client's id, run once, whose report `task_status` reads: the
+    /// session, the task uid and how far the delivery got. Grants no other
+    /// ledger write.
     pub fn task_send() -> Self {
         Self::new(TASK_SEND, 1)
     }

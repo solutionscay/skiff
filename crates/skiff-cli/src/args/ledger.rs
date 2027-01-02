@@ -197,6 +197,11 @@ pub enum LedgerCmd {
         /// confirmed.
         #[arg(long, requires = "send")]
         replace: bool,
+        /// With --replace: the uids of the tasks the person chose to replace,
+        /// comma-separated. Under the pane lock, a pane that holds any other
+        /// set refuses: nothing stops and nothing is sent.
+        #[arg(long, value_name = "UIDS", value_delimiter = ',', requires = "replace")]
+        confirmed: Vec<String>,
     },
     /// Hand a task to a project's or a fleet's Skipper: add a hand-off row,
     /// start that Skipper if none runs, and send it the task. Exits with
@@ -245,6 +250,9 @@ pub enum LedgerCmd {
         /// outcome interrupted, and reported, once the new send is confirmed.
         #[arg(long)]
         replace: bool,
+        /// With --replace: the uids the person confirmed, as for `add`.
+        #[arg(long, value_name = "UIDS", value_delimiter = ',', requires = "replace")]
+        confirmed: Vec<String>,
     },
     /// Change a task. Only the given fields change. With no field it exits 1
     /// and changes nothing. A new pane, or the state

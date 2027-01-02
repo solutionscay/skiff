@@ -486,17 +486,40 @@ pub async fn skipper_project(c: &HostConnection, project: &str) -> Result<Invent
     }
 }
 
-/// Sends a task as the person (`task_send@1`). A held session is `conflict`.
-pub async fn task_send(c: &HostConnection, to: skiff_host_api::TaskTo, task: String, replace: bool) -> Result<(), Error> {
-    c.request(Request::TaskSend { to, task, replace }).await.map(|_| ())
-}
+/// How long a send or a start may take on the Host: a new agent gets 90
+/// seconds to be ready, then the send confirms its paste and its turn.
+pub const TASK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Starts a session of a task type in a worktree on the Host, with `task` as
-/// its first message (`task_send@1`). Answers its session.
-pub async fn task_start(c: &HostConnection, worktree: String, task_type: String, task: Option<String>) -> Result<InventorySession, Error> {
-    match c.request(Request::TaskStart { worktree, task_type, task }).await? {
-        Response::Session { session } => Ok(*session),
-        _ => unreachable!("checked by Request::accepts"),
+/// Runs a `task_send` or `task_start` to its end (`task_send@1`). The Host
+/// answers at once with the operation; the report comes from `task_status`.
+/// A lost reply or a slow one is asked again by the same `op`, never sent
+/// again as a new one: the Host runs each `op` once. `Err(TimedOut)` after
+/// [`TASK_DEADLINE`]: the result is not known, and a retry must use the same op.
+pub async fn task_run(c: &HostConnection, request: Request) -> Result<skiff_host_api::TaskReport, Error> {
+    let op = match &request {
+        Request::TaskSend { op, .. } | Request::TaskStart { op, .. } => op.clone(),
+        _ => return Err(Error::Invalid { message: "not a task request".into() }),
+    };
+    let until = tokio::time::Instant::now() + TASK_DEADLINE;
+    let mut asked = false;
+    loop {
+        let step = if asked { c.request(Request::TaskStatus { op: op.clone() }).await } else { c.request(request.clone()).await };
+        match step {
+            Ok(Response::TaskOp { op: state }) => {
+                asked = true;
+                if let Some(report) = state.report {
+                    return Ok(report);
+                }
+            }
+            Ok(_) => unreachable!("checked by Request::accepts"),
+            // The Host may have started it: ask by the op from here on.
+            Err(Error::TimedOut | Error::TransportLost | Error::HostBusy) => asked = true,
+            Err(e) => return Err(e),
+        }
+        if tokio::time::Instant::now() >= until {
+            return Err(Error::TimedOut);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 

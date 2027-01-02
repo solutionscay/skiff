@@ -188,7 +188,7 @@ pub async fn answer(request: Request, hello: &Hello) -> Result<Response, Error> 
     ) {
         return skipper::answer(request).await;
     }
-    if matches!(request, Request::TaskSend { .. } | Request::TaskStart { .. }) {
+    if matches!(request, Request::TaskSend { .. } | Request::TaskStart { .. } | Request::TaskStatus { .. }) {
         return tasks::answer(request).await;
     }
     let host_id = hello.host.host_id.clone();

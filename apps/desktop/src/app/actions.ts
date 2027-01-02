@@ -100,9 +100,6 @@ export function runAction(a: Action) {
   switch (a) {
     case "palette": return switcher.toggle();
     case "new-session": return openNewSession();
-    // The Send task and New session in project dialogs are Skiff's (GPUI). Classic has none.
-    case "send-task":
-    case "new-session-in-project": return;
     case "new-worktree": {
       // The Host makes it, when it offers worktrees.
       if (!hostCan("worktrees")) return;

@@ -36,7 +36,7 @@ impl Request {
             Self::DiskStores | Self::SessionLogDays { .. } => Some(Capability::disk_use()),
             Self::SkipperRows | Self::SkipperRemove { .. } | Self::SkipperAdd { .. } => Some(Capability::skipper_cleanup()),
             Self::ScheduleList | Self::CronPreview { .. } | Self::ScheduleCall { .. } => Some(Capability::schedules()),
-            Self::TaskSend { .. } | Self::TaskStart { .. } => Some(Capability::task_send()),
+            Self::TaskSend { .. } | Self::TaskStart { .. } | Self::TaskStatus { .. } => Some(Capability::task_send()),
             Self::SkipperSettings => Some(Capability::skipper_settings()),
             Self::SkipperEdit { .. } => Some(Capability::skipper_config()),
             Self::SkipperFolderMove { .. } => Some(Capability::skipper_config_move()),
@@ -121,7 +121,8 @@ impl Request {
                 | (Self::SkipperOpen { .. }, Response::SkipperOpened { .. })
                 | (Self::SkipperWatch { .. }, Response::Watch { .. })
                 | (Self::SkipperWatchLog, Response::File { .. })
-                | (Self::SkipperProject { .. } | Self::SkipperFleet { .. } | Self::TaskStart { .. }, Response::Session { .. })
+                | (Self::SkipperProject { .. } | Self::SkipperFleet { .. }, Response::Session { .. })
+                | (Self::TaskSend { .. } | Self::TaskStart { .. } | Self::TaskStatus { .. }, Response::TaskOp { .. })
                 | (Self::FleetTakeoverPreview { .. } | Self::FleetTakeover { .. }, Response::FleetTakeover { .. })
                 | (Self::AgentConfig | Self::AgentEdit { .. }, Response::AgentConfig { .. })
         ) || (!matches!(
@@ -183,7 +184,9 @@ impl Request {
                 | Self::SkipperWatchLog
                 | Self::SkipperProject { .. }
                 | Self::SkipperFleet { .. }
+                | Self::TaskSend { .. }
                 | Self::TaskStart { .. }
+                | Self::TaskStatus { .. }
                 | Self::FleetTakeoverPreview { .. }
                 | Self::FleetTakeover { .. }
                 | Self::AgentConfig

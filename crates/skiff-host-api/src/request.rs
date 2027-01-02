@@ -11,6 +11,53 @@ pub enum TaskTo {
     Session { session: String },
     /// A project or fleet Skipper: a project, `project:NAME` or `fleet:NAME`.
     Skipper { scope: String },
+    /// A pending task of the ledger, by uid, sent again to its own pane
+    /// (`skiff ledger send UID --enter`). `task` is not read.
+    Task { uid: String },
+}
+
+/// How far a send got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskDelivery {
+    /// No task row was made.
+    #[default]
+    None,
+    /// The task row waits in the ledger, not delivered.
+    Pending,
+    /// The text went in, but a step was not confirmed: the pane needs the person.
+    Blocked,
+    /// Sent and confirmed.
+    Sent,
+}
+
+/// What a send or a start made, and why it stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TaskReport {
+    /// The session a start made, even when its task did not go in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The ledger row the send made or sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub delivery: TaskDelivery,
+    /// The CLI's line, when it did not end with a send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The pane holds other tasks of the person's than the ones confirmed:
+    /// nothing was stopped or sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+}
+
+/// An operation of `task_send`, by the id the client gave it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskOp {
+    pub op: String,
+    /// `None` while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<TaskReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -393,27 +440,37 @@ pub enum Request {
     },
     /// Sends `task` to `to` as the person, with the Host's `skiff` CLI:
     /// `ledger add --send --enter` for a session, `ledger handoff` for a
-    /// Skipper. Answers `ok`. A session that holds another task of the
-    /// person's, sent or blocked, is `conflict`, and nothing is sent: with
-    /// `replace` that task closes as interrupted, and the turn stops first.
-    /// Any other refusal is `invalid` with the CLI's line. Not retried: the
-    /// task may have gone in.
+    /// Skipper, `ledger send` for a pending task. The Host starts the
+    /// operation `op` (an id the client makes, one for each draft) and
+    /// answers `task_op` at once: the report comes with `task_status`. A
+    /// repeat of a known `op` starts nothing and answers its state, so a
+    /// retry after a lost reply cannot send twice. A session that holds
+    /// tasks of the person's refuses (`held`); with `replace`, `confirmed`
+    /// names those tasks, and the CLI compares them under the pane lock
+    /// before it stops a turn.
     TaskSend {
+        op: String,
         to: TaskTo,
         task: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         replace: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        confirmed: Vec<String>,
     },
     /// Starts a session of the task type `task_type` in `worktree`, a
     /// worktree of an open project on the Host. With `task`, the agent gets
     /// it as its first message, as a ledger task (`skiff new --task`).
-    /// Answers `session`. Not retried: the session may have started.
+    /// Answers `task_op`, as `task_send` does.
     TaskStart {
+        op: String,
         worktree: String,
         task_type: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
     },
+    /// Answers `task_op`: the state of the operation `op`. One the Host no
+    /// longer knows is `not_found`.
+    TaskStatus { op: String },
     /// Answers `skipper`.
     SkipperSettings,
     /// Changes one setting, then answers `skipper`, read again.
