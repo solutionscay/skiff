@@ -109,6 +109,14 @@ pub async fn interrupted(socket: &Path, s: &skiff_core::session::SessionInfo, pe
     write::replace(&mut db, &mine, "interrupted")
 }
 
+pub(crate) fn send_generation(s: &skiff_core::session::SessionInfo) -> Result<i64> {
+    skiff_client::ledger::gen(s).ok_or_else(|| write::refused("changed", "the session has no start time to check. Nothing was sent".into()))
+}
+
+pub(crate) fn refusal_reason(e: &anyhow::Error) -> Option<&'static str> {
+    e.chain().find_map(|c| c.downcast_ref::<write::Refusal>()).map(|r| r.reason)
+}
+
 /// Runs one `skiff ledger` command. After a command that writes, work that no
 /// row holds open closes by itself (see [`auto_close`]).
 /// `new --task --json` keeps stdout to its one JSON document: the lines
@@ -158,7 +166,7 @@ pub(crate) fn json_end(inserted: Option<&Inserted>, result: Result<i32>) -> i32 
                 None => (1, format!("{e:#}")),
             };
             eprintln!("skiff: {line}");
-            (code, Some(line), e.chain().find_map(|c| c.downcast_ref::<write::Refusal>()).map(|r| r.reason))
+            (code, Some(line), refusal_reason(e))
         }
     };
     let (uid, pane, generation) = match inserted {

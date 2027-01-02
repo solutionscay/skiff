@@ -221,6 +221,9 @@ pub enum LedgerCmd {
         after_help = "SCOPE is a project or a fleet, by its name in `skiff projects`. A name that is both is refused: use project:NAME or fleet:NAME. Both spellings always work.\nThe hand-off row is Admiral's: its pane is the project or fleet Skipper, and its result path is in that Skipper's results folder. That Skipper adds its own tasks under it with --parent UID, and reports it with `skiff ledger update UID --state done --result PATH`. A project or fleet Skipper cannot hand off.\nA project in a fleet whose Skipper runs is refused: hand off to the fleet. A fleet with project Skippers and no fleet Skipper is refused: the person starts the fleet Skipper, which takes them over.\nA new Skipper gets SKIPPER.md as its first message, with the task after it. A busy one keeps the row pending: `skiff watch` names it when that Skipper is idle.\n--parent may name a hand-off for a follow-up: the new hand-off joins its plan, or a new plan of Admiral's wraps both.\nSkiff writes brief.md in the hand-off's folder: the state of the rows the hand-off cites or joins, and the open work of the scope, at most 8 KiB. The message names it when the brief differs from the last one this Skipper got, and always for a new Skipper. `skiff ledger brief UID` prints it as of now."
     )]
     Handoff {
+        /// Require a CLI that checks the session ID and generation before delivery.
+        #[arg(long)]
+        exact_session: bool,
         /// The project or the fleet: NAME, project:NAME or fleet:NAME.
         #[arg(value_name = "SCOPE")]
         project: String,

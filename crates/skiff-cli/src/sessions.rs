@@ -263,32 +263,32 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         crate::ledger::lines_to_stderr();
     }
     let info = if json { create_quiet(c, o, &at).await? } else { create(c, o, &at).await? };
-    let add = crate::args::LedgerCmd::Add {
-        pane: Some(info.id.clone()),
-        task,
-        title: None,
-        plan: false,
-        parent: None,
-        project: None,
-        state: None,
-        result: None,
-        reference: None,
-        task_type,
-        expect: None,
-        send: true,
-        enter: true,
-        shell: false,
-        replace: false,
-        confirmed: Vec::new(),
-        expect_gen: None,
-        json: false,
-    };
-    // The uid of the row this call adds: never another row of the pane.
     let mut inserted = None;
-    let sent = match crate::skipper::ready(c, &info.id).await {
-        Ok(_) => crate::ledger::run_adding(socket, add, person, &mut inserted).await,
-        Err(e) => Err(e),
-    };
+    let sent = async {
+        let generation = crate::ledger::send_generation(&info)?;
+        crate::skipper::ready(c, &info.id).await?;
+        let add = crate::args::LedgerCmd::Add {
+            pane: Some(info.id.clone()),
+            task,
+            title: None,
+            plan: false,
+            parent: None,
+            project: None,
+            state: None,
+            result: None,
+            reference: None,
+            task_type,
+            expect: None,
+            send: true,
+            enter: true,
+            shell: false,
+            replace: false,
+            confirmed: Vec::new(),
+            expect_gen: Some(generation),
+            json: false,
+        };
+        crate::ledger::run_adding(socket, add, person, &mut inserted).await
+    }.await;
     if !json {
         return sent;
     }
@@ -300,7 +300,8 @@ pub async fn new_with_task(c: &Client, socket: &std::path::Path, o: New, at: Pla
         let file = skiff_client::ledger::path().ok()?;
         skiff_client::ledger::by_uid(&file, uid).ok().flatten().map(|r| r.state)
     });
-    let doc = serde_json::json!({ "session": info, "task": task, "code": code, "error": error });
+    let reason = sent.as_ref().err().and_then(crate::ledger::refusal_reason);
+    let doc = serde_json::json!({ "reason": reason, "session": info, "task": task, "code": code, "error": error });
     print::json(&doc)?;
     Ok(code)
 }

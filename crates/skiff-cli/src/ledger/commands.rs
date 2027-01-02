@@ -6,7 +6,7 @@ use super::read::{
 use super::{brief, delivery, evidence, flush};
 use super::schema::{open, open_at, NOW};
 use super::write::{
-    absolute, add_state, age, check_free, check_scope, check_writer, close, holders, folder_size, insert,
+    absolute, add_state, age, check_free, check_scope, check_send, check_writer, close, holders, folder_size, insert_in,
     kind_word, live_session, message, refused, settle_last_send, pane_lock, unsendable, prune, read_stdin, reopen, replace, report, restate, rows_word, scope, send_row, state_after, who, work_word,
     Caller, New, Scope, SendOpts,
 };
@@ -199,11 +199,15 @@ pub(crate) struct Inserted {
     pub generation: Option<i64>,
 }
 
-fn insert_and_print(db: &mut rusqlite::Connection, file: &Path, new: New, inserted: &mut Option<Inserted>) -> Result<String> {
+fn insert_and_print(db: &mut rusqlite::Connection, file: &Path, new: New, inserted: &mut Option<Inserted>) -> Result<skiff_client::ledger::Row> {
     let (pane, generation) = (new.pane_id.clone(), new.pane_gen);
-    let (id, uid, result, plan) = insert(db, file, new)?;
+    // Keep the inserted text and recipient together, before another writer can edit them.
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (id, uid, result, plan) = insert_in(&tx, file, new)?;
+    let row = one(&tx, &uid)?;
+    tx.commit()?;
     *inserted = Some(Inserted { uid: uid.clone(), pane: pane.clone(), generation });
-    let dir = one(db, &uid)?.work_dir.unwrap_or_default();
+    let dir = row.work_dir.as_deref().unwrap_or_default();
     super::say(&format!("id {id}\nuid {uid}\nfolder {dir}\nresult {result}"));
     if let Some(p) = &pane {
         super::say(&format!("pane {p}"));
@@ -215,7 +219,7 @@ fn insert_and_print(db: &mut rusqlite::Connection, file: &Path, new: New, insert
         // A task under a hand-off names the hand-off.
         super::say(&format!("{} {p}", one(db, &p).map(|r| r.kind).unwrap_or_else(|_| "plan".into())));
     }
-    Ok(uid)
+    Ok(row)
 }
 
 /// The task text: `-` reads it from stdin, as `skiff send -` does.
@@ -278,19 +282,19 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             check_confirmed(&held, &confirmed)?;
             let stopped = stop_for_replace(&mut db, socket, pane_id.as_deref(), &held, None, shell, exact.clone()).await?;
             let new = New { plan: is_plan, parent, pane_id, pane_gen, project, task, title, state: st, result, reference, task_type, socket: here, owner, handoff: false, expects };
-            let uid = insert_and_print(&mut db, &file, new, inserted)?;
+            let row = insert_and_print(&mut db, &file, new, inserted)?;
+            let uid = &row.uid;
             // The stop failed: the task waits as `ledger send --replace` leaves it.
             if let Some(code) = stopped {
                 eprintln!("skiff: task {uid} stays pending. Send it with: skiff ledger send {uid} --enter --replace");
                 return Ok(code);
             }
             if send {
-                let row = one(&db, &uid)?;
                 let code = send_row(socket, &db, &row, SendOpts { text: Vec::new(), enter, shell, expect: exact }).await?;
                 return replaced(&mut db, &held, code);
             }
         }
-        LedgerCmd::Handoff { project, task, title, parent, expect, no_brief, json: _ } => {
+        LedgerCmd::Handoff { project, task, title, parent, expect, no_brief, exact_session: _, json: _ } => {
             let task = task_text(task)?;
             let expects = expect.as_deref().map(evidence::expects).transpose()?.map(str::to_string);
             let file = path()?;
@@ -328,11 +332,12 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 }
             };
             let s = &ps.session;
+            let generation = super::send_generation(s)?;
             let new = New {
                 plan: false,
                 parent,
                 pane_id: Some(s.id.clone()),
-                pane_gen: gen(s),
+                pane_gen: Some(generation),
                 project: key,
                 task,
                 title,
@@ -345,8 +350,8 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 handoff: true,
                 expects,
             };
-            let uid = insert_and_print(&mut db, &file, new, inserted)?;
-            let row = one(&db, &uid)?;
+            let row = insert_and_print(&mut db, &file, new, inserted)?;
+            let uid = &row.uid;
             if !no_brief {
                 if let Err(e) = write_brief(socket, &db, &row, &s.id, ps.created).await {
                     eprintln!("skiff: no brief for {uid}: {e:#}");
@@ -363,7 +368,7 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
                 super::say(&format!("started the {name} Skipper"));
             }
             // The Skipper this call found or started, by id and generation.
-            let code = send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false, expect: gen(s).map(|g| (s.id.clone(), g)) }).await?;
+            let code = send_row(socket, &db, &row, SendOpts { text: vec![text], enter: true, shell: false, expect: Some((s.id.clone(), generation)) }).await?;
             // Only a confirmed send (0) delivered the instructions. On 8 or
             // 11 the text may sit in the box or was never submitted.
             if ps.created && code == 0 {
@@ -407,11 +412,10 @@ pub(super) async fn run_one(socket: &Path, cmd: LedgerCmd, person: bool, inserte
             // is held from the check to the end of the send; the row is read
             // again under the lock. With --expect-pane, the lock is the
             // expected pane's, and the row must still go there as it was.
-            let (_lock, row) = match (&expected, row.pane_id.as_deref().filter(|_| row.kind == "task")) {
-                (Some(e), _) => (Some(pane_lock(&file, &e.pane)?), one(&db, &id)?),
-                (None, Some(p)) => (Some(pane_lock(&file, p)?), one(&db, &id)?),
-                (None, None) => (None, row),
-            };
+            let lock_pane = expected.as_ref().map(|e| e.pane.as_str())
+                .or_else(|| row.pane_id.as_deref().filter(|_| row.kind == "task"));
+            let _lock = lock_pane.map(|p| pane_lock(&file, p)).transpose()?;
+            check_send(&db, &row)?;
             if let Some(e) = &expected {
                 expected_match(&row, e)?;
             }

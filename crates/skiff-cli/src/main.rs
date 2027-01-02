@@ -170,7 +170,7 @@ async fn run(cli: Cli) -> Result<i32> {
     }
     match cli.cmd {
         Cmd::Ls { json } => sessions::ls(&c, json).await,
-        Cmd::New { name, cwd, agent, task_type, model, role, group, split, json, command, task, person } => {
+        Cmd::New { name, cwd, agent, task_type, model, role, group, split, json, command, task, person, exact_session: _ } => {
             let opts = sessions::New { name, cwd, agent, task_type, model, role: role.map(Role::from), command };
             let Some(task) = task else { return sessions::new(&c, opts, group.as_deref(), split, json).await.map(|_| 0) };
             return sessions::new_with_task(&c, &socket, opts, sessions::Place { group: group.as_deref(), split, json }, task, person).await;

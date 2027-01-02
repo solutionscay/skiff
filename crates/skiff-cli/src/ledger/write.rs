@@ -551,6 +551,36 @@ pub(super) fn state_after(code: i32) -> Option<&'static str> {
     }
 }
 
+// Compare nullable fields with IS. Use the same snapshot for delivery and repair.
+const SAME_SEND: &str = "id = ?1 AND uid = ?2 AND state = ?3 AND pane_id IS ?4 AND pane_gen IS ?5 AND task = ?6";
+
+fn changed(row: &Row) -> anyhow::Error {
+    refused("changed", format!("task {} changed. Check the task and its pane", row.uid))
+}
+
+pub(super) fn check_send(db: &Connection, row: &Row) -> Result<()> {
+    let same: bool = db.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM tasks WHERE {SAME_SEND})"),
+        params![row.id, row.uid, row.state, row.pane_id, row.pane_gen, row.task],
+        |r| r.get(0),
+    )?;
+    if !same {
+        return Err(changed(row));
+    }
+    Ok(())
+}
+
+fn record_state(db: &Connection, row: &Row, state: &str, generation: Option<i64>) -> Result<()> {
+    let count = db.execute(
+        &format!("UPDATE tasks SET state = ?7, pane_gen = ?8, updated_at = {NOW} WHERE {SAME_SEND}"),
+        params![row.id, row.uid, row.state, row.pane_id, row.pane_gen, row.task, state, generation],
+    )?;
+    if count == 0 {
+        return Err(changed(row));
+    }
+    Ok(())
+}
+
 /// What the last send attempt of a pending or blocked `row` says before
 /// it is sent again. A confirmed delivery (the state write after it
 /// failed): the row is set sent, and `true`, nothing to send. An attempt
@@ -564,7 +594,12 @@ pub(super) fn settle_last_send(db: &Connection, row: &Row) -> Result<bool> {
     let Some(last) = attempts.iter().rev().find(|a| a.kind == "send") else { return Ok(false) };
     match last.evidence.as_deref() {
         Some(w) if delivery::delivered(w) => {
-            db.execute(&format!("UPDATE tasks SET state = 'sent', updated_at = {NOW} WHERE id = ?1 AND state = ?2"), params![row.id, row.state])?;
+            if row.pane_id.as_deref() != Some(last.session.as_str()) || row.pane_gen.is_none()
+                || row.pane_gen != last.session_gen || delivery::identity(&message(row)).1 != last.sha256
+            {
+                return Err(changed(row));
+            }
+            record_state(db, row, "sent", row.pane_gen)?;
             super::say(&format!("task {} was delivered already (delivery {}): it is sent now. Nothing was sent", row.uid, last.id));
             Ok(true)
         }
@@ -587,6 +622,7 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     let s = match &o.expect {
         // The session the caller saw, on this connection, which sends.
         Some((id, g)) => Some(live_session(&all, id, Some(*g))?),
+        None if row.is_handoff() => Some(live_session(&all, row.pane_id.as_deref().unwrap_or_default(), row.pane_gen)?),
         None => row.pane_id.as_deref().and_then(|p| resolve::session(&all, p).ok()),
     };
     let last_undelivered = delivery::of(db, &row.uid)?.last().is_some_and(|a| a.evidence.as_deref().is_some_and(delivery::undelivered));
@@ -608,7 +644,13 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
             bail!("the scheduled session restarted. Nothing was sent");
         }
     }
-    let attempt = delivery::start(db, &row.uid, "send", &s.id, gen(s), &text)?;
+    let attempt = {
+        let tx = db.unchecked_transaction()?;
+        let attempt = delivery::start(&tx, &row.uid, "send", &s.id, gen(s), &text)?;
+        check_send(&tx, row)?;
+        tx.commit()?;
+        attempt
+    };
     // The text is read already: `-` here is the text itself, not stdin.
     let sent = sessions::send_to_outcome(&c, s, sessions::Send { text: std::slice::from_ref(&text), enter: o.enter, raw: false, shell: o.shell, stdin: false }).await;
     let sent = match sent {
@@ -621,18 +663,15 @@ pub(super) async fn send_row(socket: &Path, db: &Connection, row: &Row, o: SendO
     };
     let code = sent.code;
     let e = delivery::Evidence::of_outcome(&sent, o.enter && sessions::is_agent(s));
-    // The evidence and the task's state in one write: a confirmed
-    // delivery never leaves the row pending.
+    // Preserve delivery evidence even if another writer changed the task in flight.
     let tx = db.unchecked_transaction()?;
     delivery::end(&tx, attempt, e)?;
-    if let Some(st) = state_after(code) {
-        // Only from the state read: a send that raced this one keeps its own.
-        tx.execute(
-            &format!("UPDATE tasks SET state = ?2, pane_gen = ?3, updated_at = {NOW} WHERE id = ?1 AND state = ?4"),
-            params![row.id, st, gen(s), row.state],
-        )?;
-    }
+    let result = match state_after(code) {
+        Some(st) => record_state(&tx, row, st, gen(s)),
+        None => check_send(&tx, row),
+    };
     tx.commit()?;
+    result?;
     let (bytes, sha) = delivery::identity(&text);
     let held = match sent.exact {
         Some(true) => ", box: exact",

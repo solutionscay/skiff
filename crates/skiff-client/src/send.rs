@@ -61,7 +61,7 @@ pub fn send_args(to: &To, replace: bool, confirmed: &[String], json: bool) -> Ve
             }
             a
         }
-        To::Skipper(scope) => ["ledger", "handoff", scope, "-"].map(str::to_owned).to_vec(),
+        To::Skipper(scope) => ["ledger", "handoff", scope, "-", "--exact-session"].map(str::to_owned).to_vec(),
         To::Task { uid, pane, generation } => {
             let mut a: Vec<String> = ["ledger", "send", uid, "--enter", "--expect-pane", pane, "--expect-task", "-"].map(str::to_owned).to_vec();
             if let Some(g) = generation {
@@ -85,6 +85,8 @@ pub fn send_args(to: &To, replace: bool, confirmed: &[String], json: bool) -> Ve
     args
 }
 
+const EXACT_REQUIRED: &str = "the skiff CLI on this Host cannot check the exact session. Update Skiff on the Host. Nothing was sent";
+
 /// Sends `task` to `to` with the CLI `cli` on the skiffd at `socket`.
 pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confirmed: &[String]) -> TaskReport {
     if task.trim().is_empty() {
@@ -103,12 +105,19 @@ pub fn send(cli: &Path, socket: &Path, to: &To, task: &str, replace: bool, confi
     if bad_target || confirmed.iter().any(|u| u.is_empty() || u.contains([',', '-', ' '])) {
         return refused("the target is not valid");
     }
-    let help = help_of(cli, to);
+    let help = match to {
+        To::Session { .. } => help_of(cli, &["ledger", "add"]),
+        To::Skipper(_) => help_of(cli, &["ledger", "handoff"]),
+        To::Task { .. } => help_of(cli, &["ledger", "send"]),
+    };
+    if matches!(to, To::Skipper(_)) && !help_names(&help, "--exact-session") {
+        return refused(EXACT_REQUIRED);
+    }
     // The first send goes to the picked session only. A CLI that cannot
     // check that, or a session with no start to check, sends nothing.
     if let To::Session { generation, .. } = to {
         if !help_names(&help, "--expect-gen") {
-            return refused("the skiff CLI on this Host cannot check the exact session. Update Skiff on the Host. Nothing was sent");
+            return refused(EXACT_REQUIRED);
         }
         if generation.is_none() {
             return refused("the session has no start time to check. Nothing was sent");
@@ -140,7 +149,10 @@ pub fn start(cli: &Path, socket: &Path, cwd: &Path, kind: &str, task: Option<&st
     let mut args = vec!["new".to_owned(), "--type".into(), kind.into(), "--cwd".into(), cwd.display().to_string()];
     let text = task.map(str::trim).filter(|t| !t.is_empty());
     if text.is_some() {
-        args.extend(["--task".into(), "-".into(), "--person".into(), "--json".into()]);
+        if !help_names(&help_of(cli, &["new"]), "--exact-session") {
+            return refused(EXACT_REQUIRED);
+        }
+        args.extend(["--exact-session".into(), "--task".into(), "-".into(), "--person".into(), "--json".into()]);
     }
     let (code, out, err) = match run(cli, socket, &args, text.unwrap_or_default()) {
         Ok(r) => r,
@@ -167,8 +179,13 @@ fn start_report(code: i32, out: &str, err: &str) -> TaskReport {
     let error = doc["error"].as_str().map(|e| e.trim_start_matches("skiff: ").to_owned());
     let mut r = report(code, err, task);
     r.session = session;
+    r.changed = doc["reason"] == "changed";
     r.pane = doc["task"]["pane"].as_str().map(str::to_owned);
     r.generation = doc["task"]["generation"].as_i64();
+    if r.changed {
+        r.error = error.or(r.error);
+        return r;
+    }
     if r.error.is_none() {
         r.error = error;
     }
@@ -187,13 +204,12 @@ fn refused(line: &str) -> TaskReport {
 }
 
 /// The report of `ledger add`, `handoff` or `send`. Only the JSON line says
-/// why a check refused: no text of stderr does. A row this call added was
-/// not changed: a refused check of the shown task or session adds none.
+/// why a check refused: no text of stderr does.
 /// The pane and generation the insert wrote; none without JSON (an older
 /// CLI), and Send again stays off.
 fn send_report(code: i32, out: &str, err: &str) -> TaskReport {
     let added = added_of(out);
-    let changed = added.reason.as_deref() == Some("changed") && added.uid.is_none();
+    let changed = added.reason.as_deref() == Some("changed");
     let held = added.reason.as_deref() == Some("held");
     let mut r = report(code, err, added.uid);
     r.pane = added.pane;
@@ -203,18 +219,10 @@ fn send_report(code: i32, out: &str, err: &str) -> TaskReport {
     r
 }
 
-/// The help of the CLI's `ledger add`, `handoff` or `send`, for `to`;
-/// empty if it cannot run. An older CLI refuses an unknown flag before it
-/// reads the task, so a flag goes only where the help names it.
-fn help_of(cli: &Path, to: &To) -> String {
-    let sub = match to {
-        To::Session { .. } => "add",
-        To::Skipper(_) => "handoff",
-        To::Task { .. } => "send",
-    };
+fn help_of(cli: &Path, command: &[&str]) -> String {
     // No color: a forced color puts an escape before each option.
     Command::new(cli)
-        .args(["ledger", sub, "--help"])
+        .args(command).arg("--help")
         .env("NO_COLOR", "1")
         .env_remove("CLICOLOR_FORCE")
         .stdin(Stdio::null())
@@ -393,6 +401,19 @@ mod tests {
         assert_eq!(report(11, "", Some("cc000001".into())).delivery, TaskDelivery::Blocked);
     }
 
+    #[test]
+    fn an_older_cli_cannot_start_or_hand_off_a_task() {
+        let cli = Path::new("/nonexistent/skiff");
+        let socket = Path::new("/nonexistent/sock");
+        let handoff = send(cli, socket, &To::Skipper("app".into()), "work", false, &[]);
+        let new = start(cli, socket, Path::new("."), "review", Some("work"));
+        for r in [handoff, new] {
+            assert_eq!(r.error.as_deref(), Some(EXACT_REQUIRED));
+            assert!(r.session.is_none() && r.task.is_none());
+        }
+        assert_ne!(start(cli, socket, Path::new("."), "review", None).error.as_deref(), Some(EXACT_REQUIRED));
+    }
+
     /// Replace never goes out without the tasks it closes, and Send again
     /// names the pane, generation and text the caller shows.
     #[test]
@@ -408,6 +429,8 @@ mod tests {
         assert!(!help_names("      --person  as --json does\n  \u{1b}[1m--json\u{1b}[0m  x\n", "--json"));
         let r = send_report(1, "{\"uid\":null,\"code\":1,\"reason\":\"changed\"}\n", "skiff: task aa000001 changed since it was shown: it goes to p2");
         assert!(r.changed);
+        let changed = r#"{"uid":"aa000001","code":1,"reason":"changed"}"#;
+        assert!(send_report(1, changed, "").changed);
     }
 
     /// A start whose agent never got ready still names its session, so the
@@ -442,7 +465,7 @@ mod tests {
 
     /// Words in stderr never clear a pending task: a ledger folder named
     /// "since it was shown" is a path, not a refusal. Only the JSON reason of
-    /// a refused check is, and a row this call added was never changed.
+    /// a refused check is.
     #[test]
     fn stderr_text_never_drops_the_pending_task() {
         let err = "folder /x/since it was shown/is gone. Nothing was stopped/aa000001\nskiff: pane evil is busy. Skiff does not type into a working session.\n";

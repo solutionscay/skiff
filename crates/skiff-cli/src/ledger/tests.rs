@@ -1916,9 +1916,24 @@ fn a_delivered_task_is_never_sent_again() {
     let file = dir.join("ledger.db");
     let mut db = open_at(&file).unwrap();
     let (_, took, _, _) = insert(&mut db, &file, New { state: "pending".into(), ..task("took") }).unwrap();
-    let a = start(&db, &took, "send", "abc123456789", Some(1000), "took").unwrap();
+    let original = one(&db, &took).unwrap();
+    let a = start(&db, &took, "send", "abc123456789", Some(1000), &write::message(&original)).unwrap();
     end(&db, a, Evidence::TurnStarted).unwrap();
-    assert!(write::settle_last_send(&db, &one(&db, &took).unwrap()).unwrap());
+    for edit in ["pane_id = 'other'", "pane_gen = 2000", "task = 'revised'"] {
+        let tx = db.transaction().unwrap();
+        tx.execute(&format!("UPDATE tasks SET {edit} WHERE uid = ?1"), [&took]).unwrap();
+        let revised = one(&tx, &took).unwrap();
+        // An edit before sending, during repair, or before the next retry.
+        for err in [
+            write::check_send(&tx, &original).unwrap_err(),
+            write::settle_last_send(&tx, &original).unwrap_err(),
+            write::settle_last_send(&tx, &revised).unwrap_err(),
+        ] {
+            assert_eq!(super::refusal_reason(&err), Some("changed"));
+        }
+        assert_eq!(one(&tx, &took).unwrap().state, "pending");
+    }
+    assert!(write::settle_last_send(&db, &original).unwrap());
     assert_eq!(one(&db, &took).unwrap().state, "sent");
     let (_, open, _, _) = insert(&mut db, &file, New { state: "pending".into(), ..task("open") }).unwrap();
     start(&db, &open, "send", "abc123456789", Some(1000), "open").unwrap();
